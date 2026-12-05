@@ -10,8 +10,9 @@ import time
 from pathlib import Path
 
 from .console import LiveLine, info, warn
-from .paths import pc_data_dir
-from .preflight import gb, model_path, pinned_sha256
+from .linuxsys import IS_LINUX, linux_disk_id, linux_is_removable
+from .paths import keep_private, pc_data_dir
+from .preflight import BUILD_SCRIPT_FILE, gb, model_path, pinned_sha256
 from .questions import ask_console
 from .settings import FALLBACK_PROFILES, load_profiles
 
@@ -22,6 +23,7 @@ from .settings import FALLBACK_PROFILES, load_profiles
 # --------------------------------------------------------------------------------------------
 
 DRIVE_REMOVABLE = 2
+DRIVE_FIXED = 3
 SLOW_LOAD_MB_S = 200           # a drive that loaded slower than this gets the copy question too
 COPY_FREE_MARGIN = 20 * 2**30  # what must stay free on the PC's disk after the copy
 COPY_CHUNK = 64 * 2**20
@@ -48,6 +50,7 @@ def write_pc_settings(**changes):
                      "to be asked again.")
     path = pc_settings_file()
     try:
+        keep_private(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -71,7 +74,10 @@ def record_load_speed(bytes_per_s):
 
 
 def drive_type(path):
-    """GetDriveTypeW for the drive a path is on (2 = removable, 3 = fixed), or None."""
+    """GetDriveTypeW for the drive a path is on (2 = removable, 3 = fixed), or None. On Linux the same
+    two numbers, from what /sys says about the disk (a disk on USB counts as removable)."""
+    if IS_LINUX:
+        return DRIVE_REMOVABLE if linux_is_removable(_existing(path)) else DRIVE_FIXED
     if os.name != "nt":
         return None
     try:
@@ -82,6 +88,19 @@ def drive_type(path):
 
 
 def same_drive(a, b):
+    """True when two paths are on the same drive. Off Windows: on the same file system (a folder that
+    does not exist yet counts as its nearest existing parent). On Linux two subvolumes of one btrfs
+    file system are the same drive, although their files carry different device numbers."""
+    if IS_LINUX:
+        try:
+            return linux_disk_id(_existing(a)) == linux_disk_id(_existing(b))
+        except OSError:
+            return False
+    if os.name != "nt":
+        try:
+            return _existing(a).stat().st_dev == _existing(b).stat().st_dev
+        except OSError:
+            return False
     try:
         return Path(a).resolve().drive.lower() == Path(b).resolve().drive.lower()
     except OSError:
@@ -290,7 +309,7 @@ def copy_model_file(src, dest_dir, progress=None, notes=None, cancel=None):
             if have and attempt == 1:
                 continue  # the part from an earlier run may be the damaged one: once more from the start
             notes.append(f"The model on the USB drive is damaged ({src.name} does not match its SHA-256). Run "
-                         "Build GhostAgent.cmd again to repair it; until then it loads from the USB drive.")
+                         f"{BUILD_SCRIPT_FILE} again to repair it; until then it loads from the USB drive.")
             if progress:
                 progress.add(size, skipped=True)
             return src
@@ -395,13 +414,14 @@ def model_files(settings, copy=None, progress=None, notes=None, cancel=None):
     base = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
     dest = model_cache_dir()
     old = base / "HoloAgent" / "models"  # where the model was copied before the rename to GhostAgent
-    if old.is_dir() and not dest.exists():
+    if os.name == "nt" and old.is_dir() and not dest.exists():  # (there was no HoloAgent for Linux)
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             old.rename(dest)
             old.parent.rmdir()
         except OSError:
             pass
+    keep_private(dest)
     dest.mkdir(parents=True, exist_ok=True)
     own_line = progress is None
     if own_line:
@@ -415,6 +435,14 @@ def model_files(settings, copy=None, progress=None, notes=None, cancel=None):
         for note in notes[shown:]:
             warn(note)
     return local
+
+
+def _existing(path):
+    """The path itself, or its nearest parent that exists."""
+    p = Path(path).absolute()
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return p
 
 
 def _size_of(path):

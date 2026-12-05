@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .console import clean, one_line
 from .guards import untrusted, url_scheme
+from .linuxsys import linux_origin_xattr
 from .pagejs import READER_CHUNK, READER_MAX_CHUNK
 
 
@@ -270,8 +271,18 @@ def unique_path(folder, name):
 def mark_of_the_web(path, url):
     """Write the Zone.Identifier stream Windows reads to know a file came from the internet (SmartScreen
     and Office Protected View then warn before it is opened), as browsers do. Needs NTFS. Returns True
-    when written."""
+    when written.
+
+    Off Windows there is no such stream (opening that name would leave a stray file beside every
+    download). The file is made not runnable instead, and the address it came from is noted on it
+    the way browsers do there (the user.xdg.origin.url attribute): True when that note was written."""
     host = url if url_scheme(url) in ("http", "https") else "about:internet"
+    if os.name != "nt":
+        try:
+            os.chmod(path, os.stat(path).st_mode & 0o666)  # no run permission, and no set-user-ID bit either
+        except OSError:
+            pass  # a drive without permissions (FAT, exFAT)
+        return linux_origin_xattr(path, host)
     try:
         with open(str(path) + ":Zone.Identifier", "wb") as f:
             f.write(f"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={host}\r\n".encode("ascii", "replace"))

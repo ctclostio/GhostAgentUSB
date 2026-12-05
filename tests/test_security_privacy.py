@@ -50,13 +50,30 @@ class PageSeesNothingTests(SiteBrowserCase):
         self.assertTrue(result.startswith("Executed."), result)
         self.assertEqual(b.page.input_value("#target").lower(), "v")  # typed, not refused
 
+    @unittest.skipIf(helpers.WINDOWS, "the middle button pastes on Linux only")
+    def test_the_middle_button_which_pastes_on_linux_is_refused(self):
+        # The "primary selection": whatever was last selected with the mouse, in any program.
+        b = self.start("/fixtures/keys.html")
+        b.page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p id=\"other\">PRIMARY-SECRET-123</p>')")
+        box = b.page.locator("#other").bounding_box()
+        b.page.mouse.dblclick(box["x"] + 20, box["y"] + box["height"] / 2)  # selects the word
+        for button in ("middle", "MIDDLE", "back", "forward", "wheel", 1):
+            self.assertEqual(self.act(b, "click_web", element="Target field", button=button, **self.at(b, "#target")),
+                             AGENT.BUTTON_REFUSAL, button)
+        self.assertEqual(b.page.input_value("#target"), "")
+        self.assertIn("disabled; type the text with write instead", AGENT.BUTTON_REFUSAL)
+        # The two buttons the tool has still work.
+        self.assertTrue(self.act(b, "click_web", element="Target field", button="right", **self.at(b, "#target")).startswith("Executed"))
+        self.assertTrue(self.click(b, "#target", "Target field").startswith("Executed"))
+        self.assertEqual(b.page.input_value("#target"), "")
+
     def test_screenshots_are_kept_on_the_pc_not_the_drive(self):
         b = self.start("/fixtures/long.html", save_screenshots=True)
         with helpers.isolated_env() as base, quiet():
             b.observation()
             shots = list(AGENT.screenshots_dir().glob("*.png"))
             self.assertEqual(len(shots), 1)
-            self.assertTrue(shots[0].is_relative_to(base / "LocalAppData" / "GhostAgent" / "screenshots"))
+            self.assertTrue(shots[0].is_relative_to(helpers.pc_data_folder(base) / "screenshots"))
         self.assertFalse((self.folder / "logs" / "screenshots").exists())
 
 
@@ -152,6 +169,20 @@ class DataAtRestTests(unittest.TestCase):
         with helpers.isolated_env() as base:
             home = str(Path.home())
             self.assertEqual(Path(home), base / "Home")
+            if not helpers.WINDOWS:
+                # There the home folder is written as ~, and capitals count.
+                self.assertEqual(AGENT.hide_home(home + "/x/y.txt"), "~/x/y.txt")
+                self.assertEqual(AGENT.hide_home(f'"{home}" and {home}'), '"~" and ~')
+                self.assertEqual(AGENT.hide_home(home + "2/x"), home + "2/x")  # only that exact folder
+                self.assertNotEqual(home.upper(), home)
+                self.assertEqual(AGENT.hide_home(home.upper() + "/x"), home.upper() + "/x")  # another folder
+                log = AGENT._ConsoleLogFile(self.folder / "agent.log")
+                log.write_line(f"  loading {home}/.local/share/GhostAgent/models/m.gguf")
+                log.close()
+                text = (self.folder / "agent.log").read_text(encoding="utf-8")
+                self.assertIn("loading ~/.local/share/GhostAgent", text)
+                self.assertNotIn(str(base), text)
+                return
             self.assertEqual(AGENT.hide_home(home + "\\x\\y.txt"), "%USERPROFILE%\\x\\y.txt")
             self.assertEqual(AGENT.hide_home(home.upper().replace("\\", "/") + "/x"), "%USERPROFILE%/x")
             self.assertEqual(AGENT.hide_home(f'"{home}" and {home}'), '"%USERPROFILE%" and %USERPROFILE%')
@@ -195,7 +226,7 @@ class DataAtRestTests(unittest.TestCase):
             AGENT.use_profile_location(settings())
             self.assertEqual(AGENT.PROFILE, on_stick)
             AGENT.use_profile_location(settings(profile_on_stick=False))
-            self.assertEqual(AGENT.PROFILE, base / "LocalAppData" / "GhostAgent" / "browser-profile")
+            self.assertEqual(AGENT.PROFILE, helpers.pc_data_folder(base) / "browser-profile")
 
 
 class ForgetPcTests(unittest.TestCase):
@@ -216,8 +247,11 @@ class ForgetPcTests(unittest.TestCase):
         (self.cache / "Cache_Data" / "data_0").write_bytes(b"x")
         old = self.pc.parent / "HoloAgent" / "models"
         old.mkdir(parents=True)
-        return [self.pc / "models", self.pc / "screenshots", self.pc / "browser-profile", self.pc / "logs",
-                self.pc / "downloads", self.pc / "pc.json", self.cache, old.parent]
+        paths = [self.pc / "models", self.pc / "screenshots", self.pc / "browser-profile", self.pc / "logs",
+                 self.pc / "downloads", self.pc / "pc.json", self.cache]
+        # HoloAgent, the agent's earlier name, only ever kept a folder on Windows: elsewhere a folder
+        # of that name belongs to something else, and is neither listed nor deleted.
+        return paths + [old.parent] if helpers.WINDOWS else paths
 
     def forget(self, answer):
         later = []
@@ -244,7 +278,11 @@ class ForgetPcTests(unittest.TestCase):
         for p in paths:
             self.assertFalse(p.exists(), p)
         self.assertFalse(self.pc.exists())
+        if not helpers.WINDOWS:
+            self.assertNotIn("HoloAgent", out)
+            self.assertTrue((self.pc.parent / "HoloAgent" / "models").is_dir())  # someone else's: left alone
 
+    @unittest.skipUnless(helpers.WINDOWS, "only Windows refuses to delete a file that is open")
     def test_what_is_in_use_goes_when_ghostagent_closes(self):
         self.make_leftovers()
         busy = open(self.pc / "screenshots" / "a.png", "ab")  # held open, as a running program would

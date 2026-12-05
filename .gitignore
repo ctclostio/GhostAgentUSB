@@ -2,6 +2,8 @@
 /GhostAgent/bin/
 /GhostAgent/python/
 /GhostAgent/browsers/
+# Downloaded by build-ghostagent.sh (the Linux programs: bin, python, browsers)
+/GhostAgent/linux/
 /GhostAgent/models/*.gguf
 /GhostAgent/models/*.part
 # Written next to the models: which files passed their SHA-256 check (the build and the agent), and
@@ -12,6 +14,7 @@
 # Written while the agent runs: browser sign-ins, downloads, logs and screenshots. Never commit these.
 /GhostAgent/browser-profile/
 /GhostAgent/browser-profile-edge/
+/GhostAgent/browser-profile-linux*/
 /GhostAgent/downloads/
 /GhostAgent/logs/
 

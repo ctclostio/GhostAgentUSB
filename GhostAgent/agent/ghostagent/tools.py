@@ -4,6 +4,7 @@ under either schema, and a one-line description of a call."""
 import copy
 import json
 
+from .linuxsys import IS_LINUX
 from .settings import FALSE_WORDS, TRUE_WORDS
 
 
@@ -134,9 +135,55 @@ def h_tools(enter_default=False):
 TOOLS_H = h_tools()
 
 
+# The terminal tools (Linux only, setting "terminal"): the model proposes a plan of commands, the user
+# approves it in the console, and each step then runs by its number. The same definitions under both
+# tool schemas; they are not H Company's names.
+TERMINAL_TOOL_NAMES = ("terminal_plan", "terminal_run", "terminal_read")
+
+
+def terminal_tools():
+    return [
+        fn("terminal_plan", "Propose the commands you intend to run in a terminal on the user's computer, in order. The "
+           "user reads the plan and approves it or not; nothing runs before that. Call it again with the whole revised "
+           "plan (every command still to run) when you need a command that is not in the approved plan.",
+           ["goal", "commands"],
+           goal={"type": "string", "description": "One sentence: what the commands are for"},
+           commands={"type": "array", "items": {"type": "string"},
+                     "description": "The shell commands, one per step, in the order they will run"}),
+        fn("terminal_run", "Run one step of the approved plan and return what it printed as text. Steps run in order, "
+           "one per call. Long output comes in parts: the result says which characters it shows.", ["step"],
+           step={"type": "integer", "description": "Number of the step in the approved plan (the first is 1)"}),
+        fn("terminal_read", "Return another part of what a command printed.", [],
+           output={"type": "integer",
+                   "description": "Number of the output, as given in the command's result (default: the latest)"},
+           start={"type": "integer",
+                  "description": "First character to return (default 0; a negative number counts from the end)"},
+           end={"type": "integer", "description": "Character to stop at (default start + 8000)"}),
+    ]
+
+
+def terminal_offered(settings):
+    """True when the model is offered the terminal tools: the "terminal" setting, on Linux only (the
+    agent's start switches the setting off for root, and for a run nobody attends that has no
+    terminal_rules)."""
+    return bool(settings.get("terminal")) and IS_LINUX
+
+
+def _with_terminal(tools):
+    """The tools with the terminal tools in front of answer, which stays last."""
+    at = next((i for i, t in enumerate(tools) if t["function"]["name"] == "answer"), len(tools))
+    return tools[:at] + terminal_tools() + tools[at:]
+
+
 def tool_list(settings):
     """The tools the model is offered: tool_schema "classic" (TOOLS) or "h" (h_tools), with write's
-    Enter default as write_enter_default sets it."""
+    Enter default as write_enter_default sets it; and the terminal tools when terminal_offered."""
+    if terminal_offered(settings):
+        return _with_terminal(_browser_tool_list(settings))
+    return _browser_tool_list(settings)
+
+
+def _browser_tool_list(settings):
     enter_default = bool(settings.get("write_enter_default", False))
     if str(settings.get("tool_schema") or "classic") == "h":
         return h_tools(enter_default)
@@ -220,4 +267,9 @@ def describe_call(name, args):
     if name == "drag_and_drop_web":
         return (f"{name} '{args.get('description', args.get('element', ''))}' from ({args.get('x1')}, {args.get('y1')}) "
                 f"to ({args.get('x2')}, {args.get('y2')})")
+    if name == "terminal_plan":
+        # (the commands themselves are shown in full where the user is asked about them)
+        commands = args.get("commands")
+        count = f" ({len(commands)} command{'' if len(commands) == 1 else 's'})" if isinstance(commands, list) else ""
+        return f"{name}{count}: {args.get('goal', '')}"
     return f"{name} {json.dumps(args, ensure_ascii=False)}" if args else name

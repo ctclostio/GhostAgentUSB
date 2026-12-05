@@ -1,5 +1,6 @@
 """The agent's own browser's disk cache in this PC's TEMP folder: one folder per browser profile, a
-lock file held while that browser runs, and removing the caches no running agent holds."""
+lock file held while that browser runs, and removing the caches no running agent holds.
+Linux: the folder is ~/.cache/GhostAgent (or under XDG_CACHE_HOME)."""
 
 import hashlib
 import os
@@ -10,11 +11,13 @@ import time
 from pathlib import Path
 
 from . import paths
+from .linuxsys import linux_lock_file, linux_unlock_file
 
 
 BROWSER_CACHE_PREFIX = "ghost-agent-browser-cache"
 # Inside each cache folder: held open and locked while that agent's browser runs, so no other agent
-# deletes the folder. Windows lets go of the lock when the process ends, however it ends.
+# deletes the folder. Windows lets go of the lock when the process ends, however it ends (and so
+# does Linux).
 CACHE_LOCK_FILE = "ghost-agent.lock"
 # A cache folder without a lock file (one from before the lock, or one being set up at this very
 # moment) is left alone until it is this old (seconds).
@@ -22,6 +25,10 @@ UNLOCKED_CACHE_AGE = 600
 
 
 def temp_folder():
+    if os.name != "nt":
+        # Linux: this account's cache folder. /tmp is often kept in memory, and every account can
+        # write there.
+        return paths.pc_cache_dir()
     return Path(os.environ.get("TEMP") or os.environ.get("TMP") or tempfile.gettempdir())
 
 
@@ -35,6 +42,25 @@ def browser_cache_dir(profile=None):
 
 def _folder_key(folder):
     return os.path.normcase(os.path.abspath(str(folder)))
+
+
+def _linux_lock_in_place(f, path):
+    """Linux: lock the open lock file `f` and check that it is still the file at `path`. Another
+    agent may have deleted the folder between the open and the lock (Linux lets a file that is open
+    be deleted); a lock on that deleted file would guard nothing, so it counts as not taken. `f` is
+    closed when the lock is not taken."""
+    try:
+        if linux_lock_file(f):
+            mine, there = os.fstat(f.fileno()), os.stat(path)
+            if (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino):
+                return True
+    except OSError:
+        pass
+    try:
+        f.close()
+    except OSError:
+        pass
+    return False
 
 
 class FolderLock:
@@ -56,10 +82,13 @@ class FolderLock:
     def take(cls, folder):
         """The lock of `folder` (created when missing), or None when another agent holds it."""
         try:
+            paths.keep_private(folder)
             Path(folder).mkdir(parents=True, exist_ok=True)
             f = open(Path(folder) / CACHE_LOCK_FILE, "a+b")
         except OSError:
             return None
+        if os.name != "nt":
+            return cls(f, folder) if _linux_lock_in_place(f, Path(folder) / CACHE_LOCK_FILE) else None
         try:
             import msvcrt
         except ImportError:
@@ -75,6 +104,8 @@ class FolderLock:
     def release(self):
         if self.f is None:
             return
+        if os.name != "nt":
+            linux_unlock_file(self.f)
         try:
             import msvcrt
             self.f.seek(0)
@@ -112,6 +143,25 @@ def remove_browser_cache(folder, lock):
     When something cannot be deleted yet (a file the browser has not let go of), the lock file stays
     with it, so the next start deletes the rest at once instead of after UNLOCKED_CACHE_AGE."""
     empty_folder(folder, keep={CACHE_LOCK_FILE})
+    if os.name != "nt":
+        # Linux: the lock file and the folder go while the lock is still held, so no other agent
+        # can take a lock on a file that is about to be deleted.
+        try:
+            if not any(p.name != CACHE_LOCK_FILE for p in Path(folder).iterdir()):
+                (Path(folder) / CACHE_LOCK_FILE).unlink(missing_ok=True)
+                Path(folder).rmdir()
+        except OSError:
+            pass
+        lock.release()
+        # The caches sit in a folder of the agent's own on Linux (in TEMP itself on Windows). Once
+        # the last cache is gone that folder goes too, so a PC the drive visited keeps no folder
+        # with the agent's name. (rmdir only removes an empty folder.)
+        if Path(folder).parent == temp_folder():
+            try:
+                temp_folder().rmdir()
+            except OSError:
+                pass
+        return
     lock.release()
     try:
         if any(p.name != CACHE_LOCK_FILE for p in Path(folder).iterdir()):

@@ -1,12 +1,14 @@
 """Questions in the console, read key by key with a time limit: a page's confirm() or prompt(), and
 the user's yes before a risky click."""
 
+import contextlib
 import os
 import sys
 import time
 
 from . import runstate
 from .console import c, clean, console_only, focus_console, warn
+from .linuxsys import LinuxKeys
 from .modelclient import ctrl_c_pressed, ctrl_c_stops_task
 from .paths import log_only
 from .runstate import STOP
@@ -21,9 +23,30 @@ from .runstate import STOP
 ASK_SECONDS = 120
 
 
+_TERMINAL_KEYS = {}  # off Windows: the one LinuxKeys of this run (it remembers the terminal's settings)
+
+
+def _terminal_keys():
+    """_keyboard() off Windows: the terminal's keys (LinuxKeys), or None when input does not come
+    from a terminal. The same object every time, for as long as the input stays the same."""
+    try:
+        if sys.stdin is None or not sys.stdin.isatty():
+            return None
+        fd = sys.stdin.fileno()
+        keys = _TERMINAL_KEYS.get("keys")
+        if keys is None or keys.fd != fd:
+            keys = _TERMINAL_KEYS["keys"] = LinuxKeys(fd)
+        return keys
+    except Exception:
+        return None
+
+
 def _keyboard():
-    """The console's key buffer (msvcrt), or None when nobody can be asked: an unattended run, or no
-    console to type in (input redirected, or started without a window)."""
+    """The console's key buffer (msvcrt; in a Linux terminal LinuxKeys, which has the same two
+    calls), or None when nobody can be asked: an unattended run, or no console to type in (input
+    redirected, or started without a window)."""
+    if not runstate.HEADLESS and os.name != "nt":
+        return _terminal_keys()
     if runstate.HEADLESS or os.name != "nt":
         return None
     try:
@@ -38,7 +61,15 @@ def _keyboard():
 def read_console_line(keyboard, timeout, prefill=""):
     """A line typed in the console: (text, "answered"); (None, "cancelled") for Escape; (None,
     "timeout") after `timeout` seconds; (None, "stopped") once Ctrl+C has been pressed. Keys typed
-    before the question appeared are dropped, so an Enter meant for something else is no answer."""
+    before the question appeared are dropped, so an Enter meant for something else is no answer.
+    A Linux terminal hands over single keys only for the length of this call (the keyboard's raw());
+    it has its usual settings back afterwards, however the call ends."""
+    with getattr(keyboard, "raw", contextlib.nullcontext)():
+        return _read_console_line(keyboard, timeout, prefill)
+
+
+def _read_console_line(keyboard, timeout, prefill):
+    """read_console_line, once single keys can be read."""
     while keyboard.kbhit():
         keyboard.getwch()
     buf = list(prefill or "")

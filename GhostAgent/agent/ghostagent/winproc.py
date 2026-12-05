@@ -1,5 +1,6 @@
 """Child processes and Windows: everything the agent starts dies with it, one agent at a time,
-programs Windows refuses to run, crash dialogs, sleep, Quick Edit, and how a process is doing."""
+programs Windows refuses to run, crash dialogs, sleep, Quick Edit, and how a process is doing.
+On Linux the same questions go to linuxsys."""
 
 import contextlib
 import ctypes
@@ -7,6 +8,10 @@ import os
 import struct
 import sys
 from pathlib import Path
+
+from .linuxsys import (IS_LINUX, linux_exec_problem, linux_inhibit_sleep, linux_performance_cores,
+                       linux_proc_cpu_seconds, linux_proc_read_bytes, linux_reaper_start, linux_single_instance,
+                       linux_usable_cpu_numbers, linux_usable_cpus)
 
 
 # --------------------------------------------------------------------------------------------
@@ -22,9 +27,23 @@ _JOB = None
 _MUTEX = None
 
 
+def spawn_flags(no_window=False, new_group=False, breakaway=False):
+    """The Popen arguments that say how a child process is started, as **spawn_flags(...).
+    no_window: without a console window of its own. new_group: in its own process group, so Ctrl+C
+    in the agent's window does not reach it. breakaway: outside the agent's job, so it stays open
+    when the agent ends. Off Windows a new session does for the last two, and there is no window."""
+    if os.name == "nt":
+        return {"creationflags": (CREATE_NO_WINDOW if no_window else 0)
+                | (CREATE_NEW_PROCESS_GROUP if new_group else 0)
+                | (CREATE_BREAKAWAY_FROM_JOB if breakaway else 0)}
+    return {"start_new_session": True} if new_group or breakaway else {}
+
+
 def already_running():
     """True if another copy of the agent is open (a second copy would load the model twice)."""
     global _MUTEX
+    if IS_LINUX:
+        return linux_single_instance()
     if os.name != "nt":
         return False
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -35,6 +54,10 @@ def already_running():
 
 def bind_children_to_this_process():
     global _JOB
+    if IS_LINUX:
+        # No job object on Linux: a helper process ends the children when the agent is gone.
+        linux_reaper_start()
+        return
     if os.name != "nt":
         return
     from ctypes import wintypes
@@ -90,13 +113,20 @@ def bind_children_to_this_process():
 # Windows: programs it refuses to run, error dialogs, sleep, and how a process is doing
 # --------------------------------------------------------------------------------------------
 
+LLAMA_SERVER_EXE = "llama-server.exe" if os.name == "nt" else "llama-server"
 LLAMA_SERVER_WHAT = "llama-server.exe, an unsigned program from the official llama.cpp release"
+if os.name != "nt":
+    LLAMA_SERVER_WHAT = "llama-server, a program from the official llama.cpp release"
 
 
 def blocked_message(e, what):
     """A plain sentence when Windows refused to run something (App Control, a policy, Defender), else
     None. `what` names it, for example LLAMA_SERVER_WHAT. Never a hint on getting around a rule: that
-    is for whoever manages the PC to decide."""
+    is for whoever manages the PC to decide. On Linux the refusals are Linux's (linux_exec_problem)."""
+    if IS_LINUX:
+        msg = linux_exec_problem(e, what)
+        if msg:
+            return msg
     code = getattr(e, "winerror", None)
     if code is None:
         # A blocked DLL inside an import arrives as an ImportError that carries Windows' own wording.
@@ -177,6 +207,10 @@ def keep_pc_awake():
     """Keep Windows from going to sleep while a task runs or the model copies: the agent's clicks and
     typing go through the browser, not the keyboard and mouse, so they do not count as use of the PC.
     The request belongs to the calling thread and ends with the block. The display may still turn off."""
+    if IS_LINUX:
+        with linux_inhibit_sleep():
+            yield
+        return
     k32 = None
     if os.name == "nt":
         try:
@@ -239,9 +273,10 @@ def restore_quick_edit():
 
 
 def has_console():
-    """This process has a console (possibly without a window) that a child process can share."""
+    """This process has a console (possibly without a window) that a child process can share.
+    Off Windows a child needs no console to be asked to stop (a signal does it), so this is True."""
     if os.name != "nt":
-        return False
+        return True
     try:
         return bool(ctypes.windll.kernel32.GetConsoleCP())
     except Exception:
@@ -257,6 +292,8 @@ class _IO_COUNTERS(ctypes.Structure):
 def process_read_bytes(proc):
     """Bytes a child process has read from files so far (GetProcessIoCounters), or None. llama-server
     reads the model with plain file reads (--load-mode none), so this is how far loading has got."""
+    if IS_LINUX:
+        return linux_proc_read_bytes(getattr(proc, "pid", None))
     handle = getattr(proc, "_handle", None)
     if os.name != "nt" or not handle:
         return None
@@ -273,6 +310,8 @@ def process_read_bytes(proc):
 
 def process_cpu_seconds(proc):
     """CPU time a child process has used (GetProcessTimes), or None."""
+    if IS_LINUX:
+        return linux_proc_cpu_seconds(getattr(proc, "pid", None))
     handle = getattr(proc, "_handle", None)
     if os.name != "nt" or not handle:
         return None
@@ -291,6 +330,10 @@ def performance_cores():
     """Physical performance cores (P-cores) on a CPU that mixes core types (Intel 12th generation and
     later), or None when all cores are alike or Windows cannot say. Windows gives every core an
     efficiency class; the fastest cores have the highest one."""
+    if IS_LINUX:
+        # Only the P-cores this process may use: under taskset or in a container that is fewer than
+        # the CPU has, and a thread per P-core it cannot use would crowd the ones it can.
+        return linux_performance_cores(usable=linux_usable_cpu_numbers())
     if os.name != "nt":
         return None
     try:
@@ -332,4 +375,7 @@ def default_threads():
     p = performance_cores()
     if p:
         return min(p, 8)
+    if IS_LINUX:
+        # Under taskset or in a container the agent may use fewer CPUs than the PC has.
+        return min(8, os.cpu_count() or 8, linux_usable_cpus())
     return min(8, os.cpu_count() or 8)

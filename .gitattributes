@@ -2,3 +2,6 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 *.txt text eol=crlf
+*.sh text eol=lf
+tools/pins-linux.conf text eol=lf
+tools/requirements-linux.lock text eol=lf

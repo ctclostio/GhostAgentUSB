@@ -12,7 +12,7 @@ import unittest.mock as mock
 from pathlib import Path
 
 import helpers
-from agent_support import AGENT, quiet, scratch_paths, settings
+from agent_support import AGENT, quiet, scratch_paths, settings, stand_in_desktop
 from security_support import SiteBrowserCase
 
 
@@ -20,6 +20,16 @@ class SandboxTests(SiteBrowserCase):
     def test_the_renderers_run_in_the_sandbox(self):
         b = self.start("/fixtures/long.html")
         b.page.goto("chrome://sandbox")
+        if not helpers.WINDOWS:
+            # Linux has no lockdown levels: the page names the sandbox's two layers (namespaces and
+            # the system-call filter) and gives a verdict. The page runs no script from outside, so
+            # its text is read until the verdict is there rather than waited for inside it.
+            text = helpers.wait_until(lambda: (lambda t: "sandboxed" in t and t)(b.page.inner_text("body")), 15)
+            self.assertRegex(text, r"Layer 1 Sandbox\s+(Namespace|SUID)")
+            self.assertRegex(text, r"PID namespaces\s+Yes")
+            self.assertRegex(text, r"Seccomp-BPF sandbox\s+Yes")
+            self.assertIn("You are adequately sandboxed", text)
+            return
         b.page.wait_for_function("document.body && document.body.innerText.includes('Untrusted')", timeout=15000)
         text = b.page.inner_text("body")
         self.assertRegex(text, r"Renderer[\s\S]*Lockdown[\s\S]*Untrusted")
@@ -117,8 +127,9 @@ class FakePlaywright:
 class WindowedLaunchTests(unittest.TestCase):
     def setUp(self):
         scratch_paths(self)
+        stand_in_desktop(self)  # off Windows: not root, a desktop, and Edge counts as installed
         self.temp = helpers.temp_dir(self)
-        patcher = mock.patch.dict(os.environ, {"TEMP": str(self.temp), "TMP": str(self.temp)})
+        patcher = mock.patch.dict(os.environ, helpers.temp_env(self.temp))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -139,7 +150,9 @@ class WindowedLaunchTests(unittest.TestCase):
         self.assertIs(kw["chromium_sandbox"], True)
         self.assertNotIn("channel", kw)
         self.assertEqual(kw["user_data_dir"], str(AGENT.PROFILE))
-        self.assertEqual(kw["ignore_default_args"], AGENT.UNSAFE_DEFAULT_SWITCHES)
+        # (Linux also drops the switch that would encrypt cookies with a key every PC has.)
+        self.assertEqual(kw["ignore_default_args"],
+                         AGENT.UNSAFE_DEFAULT_SWITCHES + (["--password-store=basic"] if helpers.LINUX else []))
         self.assertIn(f"--disk-cache-dir={cache}", kw["args"])
         self.assertTrue(cache.is_relative_to(self.temp))
         self.assertFalse((cache / "left-over").exists())

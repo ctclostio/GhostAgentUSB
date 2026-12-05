@@ -358,9 +358,10 @@ class ServerPlumbingTests(unittest.TestCase):
         self.assertIn("not a hex CPU mask", out.getvalue())
         self.assertEqual(AGENT.parse_args(["--affinity-mask", "f0ff"]).affinity_mask, 0xF0FF)
 
+    @unittest.skipUnless(helpers.WINDOWS, "reads the mask back through the Windows API")
     def test_affinity_mask_on_a_real_child_process(self):
         child = subprocess.Popen([str(helpers.PYTHON), "-I", "-c", "import time; time.sleep(30)"],
-                                 creationflags=helpers.CREATE_NO_WINDOW)
+                                 **helpers.NO_WINDOW)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
         import ctypes
@@ -389,13 +390,14 @@ class ServerPlumbingTests(unittest.TestCase):
         """LlamaServer.start with the backend probe, the model files and Popen replaced: returns
         (args, server, affinity calls)."""
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cuda13" / "llama-server.exe"
+        exe = folder / "bin" / "cuda13" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         device = self.DEVICE if device is ... else device
         launched, affinity = [], []
 
         class Proc:
             _handle = 0
+            pid = 4
 
             def poll(self):
                 return None
@@ -414,7 +416,9 @@ class ServerPlumbingTests(unittest.TestCase):
             server.start(auto_fit=auto_fit)
         self.assertEqual(len(launched), 1)
         args, kw = launched[0]
-        self.assertEqual(kw["creationflags"] & helpers.CREATE_NO_WINDOW, helpers.CREATE_NO_WINDOW)
+        helpers.assert_no_window(self, kw)
+        if not helpers.WINDOWS:
+            self.assertIs(kw.get("start_new_session"), True)  # a process group of its own, like Windows
         log = server.log_path.read_text(encoding="utf-8")
         self.assertTrue(log.startswith("command: "))
         return args, server, affinity

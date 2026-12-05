@@ -1,0 +1,25 @@
+# Python packages for GhostAgent's portable Python 3.14 on Linux, pinned to exact wheels.
+#
+# tools/build_ghostagent.py installs this file with
+#   pip --isolated install --require-hashes --no-deps --only-binary=:all: --upgrade --target ... -r requirements-linux.lock
+# so pip installs exactly these files, checks each one against its SHA-256, ignores any pip
+# settings on the build PC, and never resolves extra dependencies on its own.
+#
+# The versions are the ones in tools\requirements.lock (the Windows build); a test keeps the two
+# files in step. This is a separate file because the wheels, and so the hashes, differ per system.
+#
+# Each package lists two hashes: the Linux x86_64 wheel and the Linux aarch64 wheel (manylinux,
+# for glibc; neither package has a wheel that covers musl systems such as Alpine). pip picks the
+# one that matches the Python it runs in. Hashes were taken from the PyPI JSON API
+# (https://pypi.org/pypi/<name>/<version>/json) and must be refreshed whenever a version changes.
+#
+# When Playwright changes, also update the pinned Chromium (revision, version and SHA-256) in
+# tools/pins-linux.conf to match the new package's driver/package/browsers.json; the build
+# stops if they disagree.
+
+playwright==1.65.1 \
+    --hash=sha256:5660e0b050a5bd5672bf8e366ed2580288a3d3640ff9444436ed2d890d3dc442 \
+    --hash=sha256:0178cec62bfcc9c202f7d2c2c79c14ebac620c672f36ba31f0d7f0ee5ce87032
+greenlet==3.5.6 \
+    --hash=sha256:9a09d59bef1db94f384b5bcc2d523694d338f3df6b757aeeaf7baca5d0c0be88 \
+    --hash=sha256:c59acfa8eb73a1e0d484392dc002bdf001fd4ce73394e0132df3d1ab6093d7cb

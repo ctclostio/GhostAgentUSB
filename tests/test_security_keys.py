@@ -168,6 +168,7 @@ class ConsoleTextTests(unittest.TestCase):
 
 class Proc:
     _handle = 0
+    pid = 4
 
     def poll(self):
         return None
@@ -176,7 +177,7 @@ class Proc:
 class KeyFileTests(unittest.TestCase):
     def test_a_relative_key_file_is_read_from_the_servers_folder(self):
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cpu" / "llama-server.exe"
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True, exist_ok=True)
         (exe.parent / "keys.txt").write_text("# comment\nrelative-key\n", encoding="utf-8")
         server = AGENT.LlamaServer(settings(extra_server_args=["--api-key-file", "keys.txt"]))

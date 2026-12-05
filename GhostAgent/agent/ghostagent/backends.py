@@ -12,9 +12,10 @@ from pathlib import Path
 from . import paths
 from .console import info, warn
 from .paths import BIN
+from .linuxsys import IS_LINUX, linux_missing_library, linux_nvidia_mismatch, linux_pci_gpus, linux_vulkan_devices
 from .settings import BACKENDS
-from .winproc import (CREATE_NO_WINDOW, LLAMA_SERVER_WHAT, blocked_message, dll_not_found, vc_runtime_advice,
-                      vc_runtime_missing)
+from .winproc import (LLAMA_SERVER_EXE, LLAMA_SERVER_WHAT, blocked_message, dll_not_found, spawn_flags,
+                      vc_runtime_advice, vc_runtime_missing)
 
 
 # --------------------------------------------------------------------------------------------
@@ -74,6 +75,12 @@ def dxgi_adapters():
     return found
 
 
+# Vulkan drivers that draw on the CPU (Mesa's llvmpipe, also sold as lavapipe; SwiftShader).
+SOFTWARE_RENDERERS = ("llvmpipe", "lavapipe", "swiftshader")
+# {build name: the library or system version it lacks}, from the last list_devices of each build (Linux).
+_BUILD_LACKS = {}
+
+
 def _gpu_name_key(name):
     return " ".join(re.sub(r"\((?:r|tm)\)|[^a-z0-9]+", " ", str(name).lower()).split())
 
@@ -82,10 +89,18 @@ def is_integrated(device, adapters=None):
     """True for a GPU that shares the PC's RAM. Decided by the dedicated memory Windows reports for the
     adapter (below 512 MiB), not by its name: names such as Arc or Radeon are used for both kinds.
     Fallback for an adapter DXGI does not list: llama.cpp reports all of its memory as free, which only
-    shared memory does. CUDA builds list NVIDIA cards only, which are discrete."""
+    shared memory does. CUDA builds list NVIDIA cards only, which are discrete.
+    On Linux the kind Vulkan reports for the device decides: everything but a discrete card counts as
+    integrated, which also leaves out a software renderer (llvmpipe) and a virtual machine's GPU."""
     if device["id"].startswith("CUDA"):
         return False
     key = _gpu_name_key(device["name"])
+    if IS_LINUX and adapters is None:
+        if any(word in key for word in SOFTWARE_RENDERERS):
+            return True  # draws on the CPU: no GPU at all, whatever memory it reports
+        for v in linux_vulkan_devices():
+            if _gpu_name_key(v["name"]) == key:
+                return v["kind"] != "discrete"
     for a in (dxgi_adapters() if adapters is None else adapters):
         if _gpu_name_key(a["name"]) == key:
             return a["dedicated_mib"] < INTEGRATED_MAX_MIB
@@ -94,10 +109,13 @@ def is_integrated(device, adapters=None):
 
 def list_devices(exe):
     """The GPUs a llama.cpp build can use ([] when none, or when the build does not run here). Stops
-    with a plain message when Windows blocks the program, instead of quietly falling back to the CPU."""
+    with a plain message when Windows blocks the program, instead of quietly falling back to the CPU.
+    On Linux a build that lacks a library, or needs a newer system than this PC's, is named in one
+    line and counts as seeing no GPU, so the next build is tried."""
+    _BUILD_LACKS.pop(exe.parent.name, None)
     try:
         out = subprocess.run([str(exe), "--list-devices"], capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", timeout=120, creationflags=CREATE_NO_WINDOW, cwd=str(exe.parent))
+                             errors="replace", timeout=120, cwd=str(exe.parent), **spawn_flags(no_window=True))
     except OSError as e:
         msg = blocked_message(e, LLAMA_SERVER_WHAT)
         if msg:
@@ -116,7 +134,21 @@ def list_devices(exe):
         dev = {"id": m[1], "name": m[2], "total": int(m[3]), "free": int(m[4])}
         dev["integrated"] = is_integrated(dev)
         devices.append(dev)
+    if IS_LINUX and not devices:
+        lacks = linux_missing_library(text)
+        if lacks:
+            _BUILD_LACKS[exe.parent.name] = lacks
+            info(f"the {exe.parent.name} build cannot run on this PC: {missing_library_reason(lacks)}")
     return devices
+
+
+def missing_library_reason(lacks):
+    """Why a llama.cpp build does not start on this Linux system, from linux_missing_library's answer."""
+    if re.match(r"GLIBC(XX)?_|CXXABI_", lacks):
+        return f"it needs a newer Linux system than this one ({lacks})"
+    if lacks.startswith(("libcuda.so", "libnvidia")):
+        return f"the NVIDIA driver's library {lacks} is not installed"
+    return f"the library {lacks} is not installed"
 
 
 _NVIDIA_SMI_CACHE = None
@@ -134,7 +166,7 @@ def nvidia_smi_gpus():
         try:
             out = subprocess.run([exe, "--query-gpu=name,compute_cap,driver_version", "--format=csv,noheader"],
                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
-                                 creationflags=CREATE_NO_WINDOW)
+                                 **spawn_flags(no_window=True))
             gpus = parse_nvidia_smi(out.stdout or "")
         except (OSError, subprocess.SubprocessError, ValueError):
             gpus = []
@@ -177,11 +209,16 @@ def cuda13_unsuitable(gpus):
     return None
 
 
+NVIDIA_PCI_VENDOR = "0x10de"  # as linux_pci_gpus writes it
+
+
 def nvidia_gpu_present():
     """True when this PC has an NVIDIA graphics adapter, with or without a working driver (DXGI, then
-    the PCI display devices Windows has recorded)."""
+    the PCI display devices Windows has recorded; on Linux the display devices on the PCI bus)."""
     if any(a["vendor"] == 0x10DE for a in dxgi_adapters()):
         return True
+    if IS_LINUX:
+        return any(g["vendor"] == NVIDIA_PCI_VENDOR for g in linux_pci_gpus())
     if os.name != "nt":
         return False
     import winreg
@@ -212,8 +249,42 @@ def nvidia_gpu_present():
     return False
 
 
+def linux_nvidia_warning(cuda):
+    """On Linux: say why llama.cpp's CUDA builds (`cuda`, the ones on this drive that were tried) cannot
+    use this PC's NVIDIA card, as far as that can be told. True when Linux's own wording took the
+    place of the Windows one, which is always on Linux and never elsewhere."""
+    if not IS_LINUX:
+        return False
+    start = "This PC has an NVIDIA graphics card, but llama.cpp's CUDA builds cannot use it"
+    mismatch = linux_nvidia_mismatch()
+    if mismatch:
+        # After a driver update the old kernel module stays loaded until the next restart, and then
+        # nothing (CUDA, Vulkan, nvidia-smi) can talk to the card.
+        warn(f"{start}: the NVIDIA driver was updated (module {mismatch[0]}, libraries {mismatch[1]}) and this "
+             "PC has not been restarted since. Restart it.")
+        return True
+    if all(b in _BUILD_LACKS for b in cuda):
+        return True  # list_devices has said what each build lacks: a newer driver would not change that
+    cards = [g for g in linux_pci_gpus() if g["vendor"] == NVIDIA_PCI_VENDOR]
+    if cards and not any(g["driver"] == "nvidia" for g in cards):
+        other = next((g["driver"] for g in cards if g["driver"]), "")
+        warn(f"{start}: NVIDIA's own driver is not in use on this PC"
+             + (f" (the card runs on the {other} driver)" if other else "") + ". CUDA needs NVIDIA's driver.")
+        return True
+    # The Linux cuda12 build is CUDA 12.8, whose own driver is the 570 series (NVIDIA's CUDA 12.8
+    # release notes, "CUDA Toolkit and Corresponding Driver Versions"); the Windows one is CUDA 12.4.
+    needs = {"cuda13": f"the cuda13 build needs version {CUDA13_MIN_DRIVER} or newer",
+             "cuda12": "the cuda12 build needs version 570 or newer"}
+    warn(f"{start}. Update the NVIDIA driver: {', '.join(needs[b] for b in cuda)}.")
+    return True
+
+
 def backend_cache_file():
-    """logs\\backend-cache.json: builds that could not run the model with a given GPU and driver."""
+    """logs\\backend-cache.json: builds that could not run the model with a given GPU and driver. On
+    Linux it is backend-cache-linux.json: a drive used on both systems has different builds and
+    drivers on each, so what failed on one says nothing about the other."""
+    if os.name != "nt":
+        return paths.LOGS / "backend-cache-linux.json"
     return paths.LOGS / "backend-cache.json"
 
 
@@ -247,7 +318,7 @@ def remember_bad_backend(key, backend):
 
 def installed_backends():
     """The llama.cpp builds on this drive, in BACKENDS order (an ARM64 drive has no cuda12 build)."""
-    return [name for name in BACKENDS if (BIN / name / "llama-server.exe").is_file()]
+    return [name for name in BACKENDS if (BIN / name / LLAMA_SERVER_EXE).is_file()]
 
 
 def backend_is_auto(settings):
@@ -265,6 +336,8 @@ def pick_backend(settings, after=None):
     ARM64 drive has no cuda12 build); a forced GPU build that is missing is treated as "auto"
     (backend_is_auto), and a forced cpu build that is missing is replaced by a GPU build without a GPU."""
     installed = installed_backends()
+    if not installed and os.name != "nt":
+        raise SystemExit(f"No llama.cpp build was found in {BIN} (no {LLAMA_SERVER_EXE}). Run build-ghostagent.sh again.")
     if not installed:
         raise SystemExit(f"No llama.cpp build was found in {BIN} (no llama-server.exe). Run Build GhostAgent.cmd again.")
     wanted = settings["backend"]
@@ -275,7 +348,7 @@ def pick_backend(settings, after=None):
         if after is None:
             warn(f"There is no cpu build on this drive, so the {installed[-1]} build runs the model on the CPU "
                  "(backend setting).")
-        return installed[-1], BIN / installed[-1] / "llama-server.exe", None
+        return installed[-1], BIN / installed[-1] / LLAMA_SERVER_EXE, None
     if auto and wanted != "auto" and after is None:
         warn(f"The {wanted} build (backend setting) is not on this drive, so the builds are tried in the usual order: "
              f"{', '.join(installed)}.")
@@ -286,7 +359,7 @@ def pick_backend(settings, after=None):
     bad = known_bad_backends() if auto else {}
     cuda_device_seen = False
     for name in order:
-        exe = BIN / name / "llama-server.exe"
+        exe = BIN / name / LLAMA_SERVER_EXE
         if name not in installed:
             continue
         if name == "cpu":
@@ -301,6 +374,10 @@ def pick_backend(settings, after=None):
         if devices:
             best = max(devices, key=lambda d: d["total"])
             cuda_device_seen |= name.startswith("cuda")
+            if auto and name in bad.get(gpu_key(best, gpus), []) and os.name != "nt":
+                info(f"skipping the {name} build: it could not run the model on this GPU before "
+                     f"(delete logs/{backend_cache_file().name} to try it again)")
+                continue
             if auto and name in bad.get(gpu_key(best, gpus), []):
                 info(f"skipping the {name} build: it could not run the model on this GPU before "
                      "(delete logs\\backend-cache.json to try it again)")
@@ -310,12 +387,12 @@ def pick_backend(settings, after=None):
             warn(f"The {name} build found no usable GPU; it will run on the CPU.")
             return name, exe, None
     cuda = [b for b in order if b.startswith("cuda") and b in installed]
-    if auto and not cuda_device_seen and cuda and nvidia_gpu_present():
+    if auto and not cuda_device_seen and cuda and nvidia_gpu_present() and not linux_nvidia_warning(cuda):
         needs = {"cuda13": f"the cuda13 build needs version {CUDA13_MIN_DRIVER} or newer",
                  "cuda12": "the cuda12 build needs version 550 or newer"}  # (only the builds on this drive)
         warn("This PC has an NVIDIA graphics card, but llama.cpp's CUDA builds cannot use it. Update the NVIDIA "
              f"driver: {', '.join(needs[b] for b in cuda)}.")
     if "cpu" in installed:
-        return "cpu", BIN / "cpu" / "llama-server.exe", None
+        return "cpu", BIN / "cpu" / LLAMA_SERVER_EXE, None
     # No CPU build: the last GPU build runs on the CPU just as well (every llama.cpp build has the CPU backend).
-    return installed[-1], BIN / installed[-1] / "llama-server.exe", None
+    return installed[-1], BIN / installed[-1] / LLAMA_SERVER_EXE, None

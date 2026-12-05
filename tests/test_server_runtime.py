@@ -6,6 +6,7 @@ ports, CPU threads, and the small Windows helpers around them.
 Nothing here starts llama-server with a model or uses the GPU: llama-server.exe only runs with
 --help, the model server is tools\\bench\\fake_llama.py, and GPU details come from stubs."""
 
+import errno
 import json
 import os
 import socket
@@ -20,7 +21,7 @@ import helpers
 from agent_support import AGENT, StubBrowser, call, patch_agent, quiet, scratch_paths, set_agent, settings
 
 REAL_POPEN = subprocess.Popen
-CPU_EXE = AGENT.BIN / "cpu" / "llama-server.exe"
+CPU_EXE = AGENT.BIN / "cpu" / AGENT.LLAMA_SERVER_EXE
 # The real 35B model, read only, when it is on this PC: GHOST_TEST_35B_GGUF names the file, else the
 # stick's own models folder is looked in.
 REAL_35B = Path(os.environ.get("GHOST_TEST_35B_GGUF") or AGENT.ROOT / "models" / "Holo4-35B-A3B-Q4_K_M.gguf")
@@ -29,6 +30,16 @@ DEVICE = {"id": "CUDA0", "name": "NVIDIA GeForce RTX 4090", "total": 24564, "fre
 
 def os_error(winerror):
     return OSError(0, "refused", None, winerror)
+
+
+def blocked_error():
+    """What starting a program raises when the PC refuses it: Windows App Control's error, and off
+    Windows the system's plain "Permission denied"."""
+    return os_error(4551) if helpers.WINDOWS else PermissionError(errno.EACCES, "Permission denied")
+
+
+# How the agent's message begins to name that refusal.
+BLOCKED_WORDS = "App Control" if helpers.WINDOWS else "Linux refused to start"
 
 
 class Proc:
@@ -204,17 +215,22 @@ class FlagTests(unittest.TestCase):
                                  "--no-cache-idle-slots", "-cram", "--cache-ram", "--port"})
         self.assertNotIn("--list-devices", flags)  # only mentioned in a description
 
-    @unittest.skipUnless(CPU_EXE.is_file(), "no llama.cpp CPU build in GhostAgent\\bin")
+    @unittest.skipUnless(CPU_EXE.is_file(), "no llama.cpp CPU build in GhostAgent\\bin" if helpers.WINDOWS
+                         else "no llama.cpp CPU build in GhostAgent/linux/bin")
     def test_the_installed_build_knows_every_required_flag(self):
         flags = AGENT.server_flags(CPU_EXE)
         self.assertEqual([f for f in AGENT.REQUIRED_SERVER_FLAGS if f not in flags], [])
         self.assertIn("--checkpoint-min-step", flags)
         cache = json.loads((self.folder / "logs" / "server-flags-cache.json").read_text(encoding="utf-8"))
-        self.assertEqual(cache["cpu"]["fingerprint"], AGENT.build_fingerprint(CPU_EXE))
-        self.assertIn("llama-server-impl.dll", cache["cpu"]["fingerprint"])  # the exe alone is the same in every release
+        # One stick serves both systems from one cache file: the Linux builds are kept apart by name,
+        # and what tells two releases apart there is the server's library.
+        key = "cpu" if helpers.WINDOWS else "linux-cpu"
+        self.assertEqual(cache[key]["fingerprint"], AGENT.build_fingerprint(CPU_EXE))
+        library = "llama-server-impl.dll" if helpers.WINDOWS else "libllama-server-impl.so"
+        self.assertIn(library, cache[key]["fingerprint"])  # the exe alone is the same in every release
         with mock.patch.object(AGENT.subprocess, "run", side_effect=AssertionError("--help ran again")):
             self.assertEqual(AGENT.server_flags(CPU_EXE), flags)
-        cache["cpu"]["fingerprint"] = "another build"
+        cache[key]["fingerprint"] = "another build"
         (self.folder / "logs" / "server-flags-cache.json").write_text(json.dumps(cache), encoding="utf-8")
         runs = []
         real_run = subprocess.run
@@ -223,28 +239,28 @@ class FlagTests(unittest.TestCase):
         self.assertEqual(len(runs), 1)
 
     def test_unreadable_help_means_every_flag_is_passed(self):
-        exe = self.folder / "bin" / "x" / "llama-server.exe"
+        exe = self.folder / "bin" / "x" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         exe.write_bytes(b"MZ")
         done = subprocess.CompletedProcess([], 0, stdout="something else entirely", stderr="")
         with mock.patch.object(AGENT.subprocess, "run", return_value=done):
             self.assertIsNone(AGENT.server_flags(exe))
-        self.assertIsNone(AGENT.server_flags(self.folder / "missing" / "llama-server.exe"))
+        self.assertIsNone(AGENT.server_flags(self.folder / "missing" / AGENT.LLAMA_SERVER_EXE))
         groups = [("-m", ["m"]), ("--checkpoint-min-step", ["1536"])]
         self.assertEqual(AGENT.keep_supported_flags(groups, None), (groups, [], []))
 
     def test_a_blocked_program_is_named(self):
-        exe = self.folder / "bin" / "x" / "llama-server.exe"
+        exe = self.folder / "bin" / "x" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         exe.write_bytes(b"MZ")
-        with mock.patch.object(AGENT.subprocess, "run", side_effect=os_error(4551)), \
+        with mock.patch.object(AGENT.subprocess, "run", side_effect=blocked_error()), \
                 self.assertRaises(SystemExit) as cm:
             AGENT.server_flags(exe)
-        self.assertIn("App Control", str(cm.exception))
-        with mock.patch.object(AGENT.subprocess, "run", side_effect=os_error(4551)), \
+        self.assertIn(BLOCKED_WORDS, str(cm.exception))
+        with mock.patch.object(AGENT.subprocess, "run", side_effect=blocked_error()), \
                 self.assertRaises(SystemExit) as cm:
             AGENT.list_devices(exe)
-        self.assertIn("llama-server.exe", str(cm.exception))
+        self.assertIn(AGENT.LLAMA_SERVER_EXE, str(cm.exception))  # llama-server.exe on Windows
 
     def test_keep_supported_flags(self):
         groups = [("-m", ["m"]), ("--checkpoint-min-step", ["1536"]), ("--no-slots", []), ("--alias", ["a"])]
@@ -266,7 +282,7 @@ class ServerArgsTests(unittest.TestCase):
 
     def start(self, s, device=DEVICE, backend="cuda13", supported=None, files=None, layout=None, server=None):
         folder = scratch_paths(self)
-        exe = folder / "bin" / backend / "llama-server.exe"
+        exe = folder / "bin" / backend / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True, exist_ok=True)
         launched = []
         server = server or AGENT.LlamaServer(s)
@@ -372,17 +388,32 @@ class ServerArgsTests(unittest.TestCase):
     def test_graceful_stop_shares_the_console_and_sends_ctrl_break(self):
         with patch_agent("has_console", return_value=True):
             args, kw, server, out = self.start(settings(graceful_server_stop=True))
-        self.assertEqual(kw["creationflags"] & helpers.CREATE_NO_WINDOW, 0)
-        self.assertTrue(kw["creationflags"] & AGENT.CREATE_NEW_PROCESS_GROUP)
+        if helpers.WINDOWS:
+            self.assertEqual(kw["creationflags"] & helpers.CREATE_NO_WINDOW, 0)
+            self.assertTrue(kw["creationflags"] & AGENT.CREATE_NEW_PROCESS_GROUP)
+            stop_signal = AGENT.signal.CTRL_BREAK_EVENT
+        else:
+            # No console windows there: the server gets a session (and so a process group) of its
+            # own, and the stop is the signal Ctrl+C sends, to the server alone.
+            self.assertNotIn("creationflags", kw)
+            self.assertIs(kw.get("start_new_session"), True)
+            stop_signal = AGENT.signal.SIGINT
         sent = []
         with mock.patch.object(AGENT.os, "kill", lambda pid, sig: sent.append((pid, sig)) or setattr(server.proc, "code", 0)):
             server.stop()
-        self.assertEqual(sent, [(server.proc.pid, AGENT.signal.CTRL_BREAK_EVENT)])
+        self.assertEqual(sent, [(server.proc.pid, stop_signal)])
         self.assertEqual(server.proc.terminated, 0)  # it stopped by itself
         # Without a console of its own a child would open a window: then it is started as before.
         with patch_agent("has_console", return_value=False):
             args, kw, server, out = self.start(settings(graceful_server_stop=True))
-        self.assertTrue(kw["creationflags"] & helpers.CREATE_NO_WINDOW)
+        if helpers.WINDOWS:
+            self.assertTrue(kw["creationflags"] & helpers.CREATE_NO_WINDOW)
+        else:
+            self.assertIs(kw.get("start_new_session"), True)
+            sent = []
+            with mock.patch.object(AGENT.os, "kill", lambda pid, sig: sent.append((pid, sig))):
+                server.stop()
+            self.assertEqual(sent, [])  # not asked for: ended the usual way
 
     def test_the_log_handle_is_closed_after_the_start(self):
         args, kw, server, out = self.start(settings())
@@ -390,16 +421,16 @@ class ServerArgsTests(unittest.TestCase):
 
     def test_a_blocked_server_program_is_named(self):
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cuda13" / "llama-server.exe"
+        exe = folder / "bin" / "cuda13" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         server = AGENT.LlamaServer(settings())
         with patch_agent("pick_backend", return_value=("cuda13", exe, DEVICE)), \
                 patch_agent("model_files", return_value=[Path("m.gguf"), Path("p.gguf")]), \
-                mock.patch.object(AGENT.subprocess, "Popen", side_effect=os_error(4551)), \
+                mock.patch.object(AGENT.subprocess, "Popen", side_effect=blocked_error()), \
                 patch_agent("port_is_free", return_value=True), quiet(), \
                 self.assertRaises(SystemExit) as cm:
             server.start()
-        self.assertIn("App Control", str(cm.exception))
+        self.assertIn(BLOCKED_WORDS, str(cm.exception))
         self.assertIn("cuda13", str(cm.exception))
 
     def test_reserved_ports_are_skipped(self):
@@ -410,7 +441,7 @@ class ServerArgsTests(unittest.TestCase):
         self.assertTrue(AGENT.port_is_free(port))
         self.assertFalse(AGENT.port_bindable(port))
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cpu" / "llama-server.exe"
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         server = AGENT.LlamaServer(settings(port=port))
         with patch_agent("pick_backend", return_value=("cpu", exe, None)), \
@@ -435,14 +466,15 @@ class ServerArgsTests(unittest.TestCase):
         listener.listen()
         self.addCleanup(listener.close)
         busy = listener.getsockname()[1]
-        self.assertTrue(AGENT.port_bindable(busy))
+        if helpers.WINDOWS:
+            self.assertTrue(AGENT.port_bindable(busy))  # elsewhere the bind is refused as well
         self.assertFalse(AGENT.port_is_free(busy, timeout=AGENT.PORT_CONNECT_TIMEOUT))
         free = helpers.free_port()
         t0 = time.monotonic()
         self.assertTrue(AGENT.port_is_free(free, timeout=AGENT.PORT_CONNECT_TIMEOUT))
         self.assertLess(time.monotonic() - t0, 1.5)
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cpu" / "llama-server.exe"
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         server = AGENT.LlamaServer(settings(port=busy))
         t0 = time.monotonic()
@@ -543,7 +575,7 @@ class BackendTests(unittest.TestCase):
         bin_dir = self.folder / "bin"
         for name in AGENT.BACKENDS:
             (bin_dir / name).mkdir(parents=True)
-            (bin_dir / name / "llama-server.exe").write_bytes(b"MZ")
+            (bin_dir / name / AGENT.LLAMA_SERVER_EXE).write_bytes(b"MZ")
         patcher = patch_agent("BIN", bin_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -552,7 +584,10 @@ class BackendTests(unittest.TestCase):
         self.gpus = [{"name": DEVICE["name"], "compute_cap": 8.9, "driver": "621.01", "driver_major": 621}]
         self.nvidia = True
         for name, value in (("list_devices", self.list_devices), ("nvidia_smi_gpus", lambda: self.gpus),
-                            ("nvidia_gpu_present", lambda: self.nvidia)):
+                            ("nvidia_gpu_present", lambda: self.nvidia),
+                            # Linux reads the card and its driver from this PC: a stand-in for those too.
+                            ("linux_pci_gpus", lambda: [dict(helpers.NVIDIA_PCI_CARD)]),
+                            ("linux_nvidia_mismatch", lambda: None)):
             patcher = patch_agent(name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -590,7 +625,9 @@ class BackendTests(unittest.TestCase):
     def test_known_bad_builds_are_skipped(self):
         AGENT.remember_bad_backend(AGENT.gpu_key(DEVICE, self.gpus), "cuda13")
         AGENT.remember_bad_backend(AGENT.gpu_key(DEVICE, self.gpus), "cuda13")  # once is enough
-        doc = json.loads((self.folder / "logs" / "backend-cache.json").read_text(encoding="utf-8"))
+        cache = self.folder / "logs" / ("backend-cache.json" if helpers.WINDOWS else "backend-cache-linux.json")
+        self.assertEqual(AGENT.backend_cache_file(), cache)
+        doc = json.loads(cache.read_text(encoding="utf-8"))
         self.assertEqual(doc["bad"], {"NVIDIA GeForce RTX 4090 | driver 621.01": ["cuda13"]})
         backend, device, out = self.pick()
         self.assertEqual(backend, "cuda12")
@@ -725,13 +762,13 @@ class StartAndRestartTests(unittest.TestCase):
 
     def fake_llama_server(self, s):
         """A LlamaServer whose 'llama-server' is fake_llama.py (it takes the same command line)."""
-        exe = self.folder / "bin" / "cpu" / "llama-server.exe"
+        exe = self.folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True, exist_ok=True)
 
         def popen(args, **kw):
             cmd = [str(helpers.PYTHON), "-I", str(helpers.BENCH / "fake_llama.py")] + [str(a) for a in args[1:]]
             proc = REAL_POPEN(cmd, stdout=kw["stdout"], stderr=kw["stderr"], env=kw["env"],
-                              creationflags=kw["creationflags"])
+                              **helpers.spawn_kwargs(kw))
             self.addCleanup(proc.wait, 10)
             self.addCleanup(proc.kill)
             return proc
@@ -874,7 +911,7 @@ class LoadWatchTests(unittest.TestCase):
                          ["about 5 s", "about 45 s", "about 90 s", "about 2 min", "about 10 min"])
 
     def test_load_speed_keeps_the_slowest(self):
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(helpers.temp_dir(self))}):
+        with mock.patch.dict(os.environ, helpers.pc_env(helpers.temp_dir(self))):
             AGENT.record_load_speed(69e6)
             AGENT.record_load_speed(3000e6)  # a second start from Windows' file cache
             self.assertEqual(AGENT.read_pc_settings()["load_mb_s"], 69)
@@ -954,11 +991,17 @@ class StallTests(unittest.TestCase):
 class WindowsHelperTests(unittest.TestCase):
     def test_blocked_messages(self):
         what = AGENT.LLAMA_SERVER_WHAT
-        self.assertIn("App Control", AGENT.blocked_message(os_error(4551), what))
-        self.assertIn("group policy", AGENT.blocked_message(os_error(1260), what))
-        self.assertIn("Defender", AGENT.blocked_message(os_error(225), what))
-        self.assertIn("refused to start", AGENT.blocked_message(os_error(5), what))
-        self.assertIsNone(AGENT.blocked_message(os_error(2), what))
+        if helpers.WINDOWS:
+            self.assertIn("App Control", AGENT.blocked_message(os_error(4551), what))
+            self.assertIn("group policy", AGENT.blocked_message(os_error(1260), what))
+            self.assertIn("Defender", AGENT.blocked_message(os_error(225), what))
+            self.assertIn("refused to start", AGENT.blocked_message(os_error(5), what))
+            self.assertIsNone(AGENT.blocked_message(os_error(2), what))
+        else:
+            # The Windows error numbers mean nothing there; Linux's own refusals are named
+            # (tests/test_linux_platform.py has each of them).
+            self.assertIn("Linux refused to start " + what, AGENT.blocked_message(blocked_error(), what))
+            self.assertIsNone(AGENT.blocked_message(FileNotFoundError(errno.ENOENT, "No such file"), what))
         e = ImportError("DLL load failed while importing _greenlet: An Application Control policy has blocked this file.")
         self.assertIn("App Control", AGENT.blocked_message(e, "Playwright"))
         self.assertIsNone(AGENT.blocked_message(ImportError("No module named x"), "Playwright"))
@@ -986,6 +1029,7 @@ class WindowsHelperTests(unittest.TestCase):
         with patch_agent("performance_cores", return_value=16):
             self.assertEqual(AGENT.default_threads(), 8)
 
+    @unittest.skipUnless(helpers.WINDOWS, "stands in for the Windows API (SetThreadExecutionState)")
     def test_keep_pc_awake(self):
         calls = []
 
@@ -1006,6 +1050,7 @@ class WindowsHelperTests(unittest.TestCase):
                 raise KeyError("x")
             self.assertEqual(calls[-1], AGENT.ES_CONTINUOUS)  # ends with the block, however it ends
 
+    @unittest.skipUnless(helpers.WINDOWS, "QuickEdit is a setting of the Windows console")
     def test_quick_edit_is_turned_off(self):
         set_modes = []
 

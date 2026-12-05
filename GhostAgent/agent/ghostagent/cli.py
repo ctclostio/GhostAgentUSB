@@ -1,9 +1,13 @@
 """Starting up: the command line, the interactive prompt and unattended runs (--task, --tasks-file)."""
 
 import argparse
+import errno
 import json
+import os
 import re
+import signal
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
@@ -11,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import paths, runstate
-from .agentloop import ANSWER_OVERLAY, Agent, HELP, STOPPED_OVERLAY, read_task
+from .agentloop import ANSWER_OVERLAY, Agent, HELP, STOPPED_OVERLAY, TERMINAL_HELP, read_task
 from .browser import Browser
 from .console import (_enable_ansi, c, clean, err, first_line, focus_console, head, info, one_line, set_console_title,
                       warn)
@@ -21,7 +25,11 @@ from .modelclient import ForcedStop, StepCancelled, ctrl_c_stops_task
 from .paths import (BENCH_DIR, ROOT, ensure_writable_data, hide_home, install_console_log, log_only, prune_logs,
                     prune_screenshots, set_data_dir, use_profile_location)
 from .preflight import active_profile, check_model_files, check_ram
+from .questions import _keyboard
 from .settings import load_settings
+from .terminal import terminal_forget_outputs, terminal_root_problem
+from .termrules import TerminalRuleError, terminal_parse_rules
+from .tools import terminal_offered
 from .userbrowser import copy_to_clipboard
 from .winproc import (already_running, bind_children_to_this_process, disable_quick_edit, keep_pc_awake,
                       quiet_crash_dialogs, restore_quick_edit)
@@ -43,10 +51,13 @@ def parse_args(argv=None):
                     help='run the tasks in this JSON list of {"name", "task", "start_url"} unattended')
     ap.add_argument("--results", metavar="PATH",
                     help="unattended runs: add one JSON line per task to this file "
-                         "(default: logs\\results-<date>-<time>.jsonl)")
+                         "(default: logs" + os.sep + "results-<date>-<time>.jsonl)")
     ap.add_argument("--settings-override", metavar="JSON",
                     help="settings applied over settings.json: a JSON object, or the path of a .json file")
     ap.add_argument("--browser", choices=["bundled", "edge"], help="use this browser, whatever the setting says")
+    ap.add_argument("--terminal-rules", metavar="PATH",
+                    help="Linux: a JSON list of commands an unattended run may run in the terminal without being "
+                         "asked, added to the terminal_rules setting (see its note in settings.default.json)")
     ap.add_argument("--emulate-free-vram-mib", type=int, metavar="N",
                     help="benchmarks: lay the model out as if the GPU had at most N MiB of free VRAM")
     ap.add_argument("--affinity-mask", metavar="HEX",
@@ -101,6 +112,51 @@ def load_tasks(opts):
             tasks.append({"name": str(t.get("name") or f"task-{i}"), "task": str(t["task"]),
                           "start_url": t.get("start_url") or None})
     return tasks
+
+
+def read_terminal_rules(path):
+    """The rules in a --terminal-rules file: a JSON list of commands, or {"rules": [...]}."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"Could not read the terminal rules file {path} ({first_line(e)}).")
+    if isinstance(data, dict) and isinstance(data.get("rules"), list):
+        data = data["rules"]
+    if not isinstance(data, list) or not all(isinstance(rule, str) for rule in data):
+        raise SystemExit(f"{path} must hold a JSON list of commands in quotes, for example [\"git status\"].")
+    return [rule.strip() for rule in data if rule.strip()]
+
+
+def prepare_terminal(opts, settings):
+    """Decide at start-up whether this run offers the terminal tools (Linux only; on Windows nothing
+    here does anything). Never for root. A run nobody attends gets them only with rules (the
+    terminal_rules setting plus --terminal-rules), which are read here, once: a file that changes
+    while the agent runs changes nothing, and a rule that cannot be used ends the run."""
+    if not terminal_offered(settings):
+        return
+    problem = terminal_root_problem()
+    if problem:
+        settings["terminal"] = False
+        info(problem)
+        return
+    rules = list(settings.get("terminal_rules") or [])
+    if getattr(opts, "terminal_rules", None):
+        rules += read_terminal_rules(opts.terminal_rules)
+    try:
+        terminal_parse_rules(rules)
+    except TerminalRuleError as e:
+        raise SystemExit(str(e))
+    settings["terminal_rules"] = rules
+    if terminal_forget_outputs(mine=False):
+        info("removed what terminal commands printed in an earlier run that did not end cleanly")
+    if not rules and (runstate.HEADLESS or _keyboard() is None):
+        settings["terminal"] = False
+        info("The terminal tool is off in this run: nobody is at the console to approve commands, and there are "
+             "no terminal_rules.")
+    elif rules and (runstate.HEADLESS or _keyboard() is None):
+        info(f"terminal: nobody is at the console, so only commands inside the {len(rules)} pre-approved "
+             "rule" + ("" if len(rules) == 1 else "s") + " run; anything else ends the task as blocked")
 
 
 def start_bench_sites(tasks):
@@ -207,6 +263,8 @@ def run_interactive(settings, server, browser):
         focus_console()
         print()
         print(HELP)
+        if terminal_offered(settings):
+            print(TERMINAL_HELP)
         while True:
             print()
             try:
@@ -225,6 +283,8 @@ def run_interactive(settings, server, browser):
                 break
             if task.lower() == "/help":
                 print(HELP)
+                if terminal_offered(settings):
+                    print(TERMINAL_HELP)
                 continue
             if task.lower() == "/new":
                 agent.new_conversation()
@@ -285,12 +345,14 @@ def run_interactive(settings, server, browser):
             set_console_title("GhostAgent - ready")
             focus_console()
     finally:
+        _shutdown_begins()
         info("shutting down ...")
         note = getattr(browser, "quit_note", None)
         if note:
             info(note)
         browser.close()
         server.stop()
+        terminal_forget_outputs()  # (Linux: what terminal commands printed in this run)
         finish_forget_pc(forget_later)
     return 0
 
@@ -361,6 +423,9 @@ def run_tasks(opts, settings, server, browser, tasks):
                        "s_per_step": round(last["wall_s"] / last["steps"], 3) if last["steps"] else None}
                 if last.get("answer_outcome"):
                     row["answer_outcome"] = last["answer_outcome"]  # tool_schema "h": the model's own verdict
+                if last.get("terminal_blocked"):
+                    # The task ended because these commands were outside the terminal rules (outcome "blocked").
+                    row["terminal_blocked"] = last["terminal_blocked"]
                 with open(results, "a", encoding="utf-8") as f:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 totals["answer"] += outcome == "answer"
@@ -369,6 +434,8 @@ def run_tasks(opts, settings, server, browser, tasks):
                 if outcome == "answer":
                     verdict = last.get("answer_outcome")
                     print(c(f"Answer ({verdict}):" if verdict else "Answer:", "1;35"), clean(answer))
+                elif outcome == "blocked":
+                    warn(clean(answer))
                 info(f"{outcome} after {last['steps']} steps in {last['wall_s']:.1f}s")
                 if cancelled:
                     warn("Stopped: the remaining tasks were not run.")
@@ -385,8 +452,10 @@ def run_tasks(opts, settings, server, browser, tasks):
              f"{totals['wall'] / 60:.1f} min. Results: {results}")
         return code
     finally:
+        _shutdown_begins()
         browser.close()
         server.stop()
+        terminal_forget_outputs()  # (Linux: what terminal commands printed in this run)
         for site in sites:
             site.stop()
 
@@ -399,6 +468,7 @@ def main(argv=None):
         raise SystemExit("There are no tasks to run.")
     _enable_ansi()
     quiet_crash_dialogs()
+    _stop_on_signals()
     if not runstate.HEADLESS:
         disable_quick_edit()
     if opts.data_dir:
@@ -413,6 +483,7 @@ def main(argv=None):
     use_profile_location(settings)
     if opts.browser:
         settings["browser"] = opts.browser
+    prepare_terminal(opts, settings)
     if runstate.HEADLESS:
         # Nobody is there to click Chrome's "Allow", to judge a page's question or to wait for a copy.
         if settings["browser"] in ("chrome", "user_edge", "auto"):
@@ -463,8 +534,104 @@ def model_label(settings):
     return re.sub(r"\s*\([^)]*\)\s*$", "", label) or label
 
 
+# Off Windows: what SIGTERM and SIGHUP did before _stop_on_signals(), put back when the run ends.
+_SIGNALS_BEFORE = {}
+# After such a signal the agent has this long to shut down in the usual way. A signal that lands inside
+# a browser call can leave the browser's driver unable to answer, and closing it would then wait forever.
+STOP_SIGNAL_GRACE_SECONDS = 20
+# Off Windows: True once the agent is shutting down by itself (_shutdown_begins), until the run ends.
+_SHUTTING_DOWN = False
+
+
+def _stop_on_signals():
+    """Off Windows: the terminal window being closed (SIGHUP) or a plain kill (SIGTERM) ends the agent
+    the way an error does, as a SystemExit in the main thread, so the model server and the browser
+    are stopped on the way out and the terminal gets its settings back. Left alone, either signal
+    ends the process on the spot. A signal that was being ignored (nohup) stays ignored."""
+    if os.name == "nt" or _SIGNALS_BEFORE:
+        return
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        try:
+            if signum is not None and signal.getsignal(signum) is signal.SIG_DFL:
+                _SIGNALS_BEFORE[signum] = signal.signal(signum, _on_stop_signal)
+        except (OSError, ValueError):  # not the main thread
+            pass
+
+
+def _on_stop_signal(signum, frame):
+    # Shutting down takes a moment (the browser, the model server): a second signal must not cut it short.
+    for other in _SIGNALS_BEFORE:
+        try:
+            signal.signal(other, signal.SIG_IGN)
+        except (OSError, ValueError):
+            pass
+    _leave_closed_terminal()
+    # (Ending this way skips the rest of the shutdown; the helper started by
+    # bind_children_to_this_process then ends the model server.)
+    timer = threading.Timer(STOP_SIGNAL_GRACE_SECONDS, os._exit, [128 + signum])
+    timer.daemon = True
+    timer.start()
+    if _SHUTTING_DOWN:
+        # The agent is closing the browser and stopping the model server already (after /quit, or after
+        # the closed terminal ended the Task> prompt before this signal arrived). A SystemExit now would
+        # be raised in the middle of that and skip the rest of it; the time limit above still holds.
+        return
+    raise SystemExit(128 + signum)
+
+
+def _shutdown_begins():
+    """Off Windows, the first thing the shutdown does (the finally of run_interactive and run_tasks):
+    from here on SIGTERM and SIGHUP let it finish (_on_stop_signal), and a terminal that is already
+    gone no longer fails its prints. Closing the terminal window ends the Task> prompt, and that can
+    be noticed before SIGHUP is."""
+    global _SHUTTING_DOWN
+    if os.name == "nt" or not _SIGNALS_BEFORE:
+        return
+    _SHUTTING_DOWN = True
+    _leave_closed_terminal()
+
+
+def _leave_closed_terminal():
+    """A terminal that has been closed fails every write to it, and the first print on the way out
+    would end the shutdown before the model server is stopped. Output to such a terminal goes
+    nowhere from here on; the console log still gets it."""
+    try:
+        import termios
+    except ImportError:
+        return
+    for fd in (1, 2):
+        try:
+            termios.tcgetattr(fd)
+        except termios.error as e:
+            if e.args and e.args[0] == errno.EIO:  # a terminal that is gone (a file or a pipe says ENOTTY)
+                try:
+                    null = os.open(os.devnull, os.O_WRONLY)
+                    os.dup2(null, fd)
+                    os.close(null)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+
+def _restore_signals():
+    global _SHUTTING_DOWN
+    _SHUTTING_DOWN = False
+    while _SIGNALS_BEFORE:
+        signum, before = _SIGNALS_BEFORE.popitem()
+        try:
+            signal.signal(signum, before)
+        except (OSError, ValueError, TypeError):
+            pass
+
+
 def _pause():
     if runstate.HEADLESS:
+        return
+    # Off Windows a terminal stays open when the agent ends, so there is nothing to wait for, unless
+    # the launcher opened a terminal window just for this run (it sets GHOSTAGENT_PAUSE=1).
+    if os.name != "nt" and os.environ.get("GHOSTAGENT_PAUSE") != "1":
         return
     try:
         input("\n  Press Enter to close this window.")
@@ -483,6 +650,7 @@ def run_main(argv=None):
         return _run_main(argv)
     finally:
         restore_quick_edit()
+        _restore_signals()
 
 
 def _run_main(argv):

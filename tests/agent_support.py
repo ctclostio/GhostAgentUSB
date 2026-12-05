@@ -6,6 +6,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import subprocess
 import time
 import unittest.mock as mock
@@ -70,8 +71,11 @@ def set_agent(name, value):
 
 
 def settings(**over):
-    """The default settings with some changed (no settings file is read)."""
+    """The default settings with some changed (no settings file is read). The terminal tools are off
+    unless a test asks for them: they are offered on Linux only, and nearly every test is about the
+    browser tools, which must be what they were on every system."""
     s = copy.deepcopy(AGENT.DEFAULT_SETTINGS)
+    s["terminal"] = False
     s.update(over)
     return s
 
@@ -96,6 +100,23 @@ def quiet():
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         yield out
+
+
+def stand_in_desktop(test, edge=True):
+    """For a test that starts the agent's windowed browser with a stand-in for Playwright (nothing
+    really starts, so nothing shows). Off Windows the agent first refuses to start a browser for
+    root or on a PC without a desktop, and it hands over to Microsoft Edge only where Edge is
+    installed: for the rest of the test it sees a normal user, a display name and (with edge) an
+    installed Edge. On Windows this changes nothing."""
+    if helpers.WINDOWS:
+        return
+    patchers = [mock.patch.dict(os.environ, {"DISPLAY": ":99"}), mock.patch.object(os, "geteuid", lambda: 1000)]
+    if edge:
+        patchers.append(patch_agent("LINUX_INSTALLED_BROWSERS",
+                                    (("msedge", "Microsoft Edge", "-edge", str(helpers.PYTHON)),)))
+    for patcher in patchers:
+        patcher.start()
+        test.addCleanup(patcher.stop)
 
 
 def reset_stop(test):
@@ -250,17 +271,23 @@ def call(name, **args):
     return {"name": name, "arguments": args}
 
 
-def run_cli(args, timeout=180, **kwargs):
+def run_cli(args, timeout=180, browser=True, **kwargs):
     """Run ghost_agent.py (the entry script) with the stick's Python, without a console window.
-    Returns CompletedProcess."""
+    Returns CompletedProcess. browser: the run gets as far as starting the agent's browser, as nearly
+    every run does (off Windows such a test is skipped for root and before the Linux build has run:
+    helpers.require_bundled_browser)."""
+    if browser:
+        helpers.require_bundled_browser()
     return helpers.run_python([AGENT_PY] + [str(a) for a in args], timeout=timeout, encoding="utf-8",
                               errors="replace", **kwargs)
 
 
-def start_cli(args):
+def start_cli(args, browser=True):
+    if browser:
+        helpers.require_bundled_browser()
     return subprocess.Popen([str(helpers.PYTHON), "-I", str(AGENT_PY)] + [str(a) for a in args],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
-                            creationflags=helpers.CREATE_NO_WINDOW, cwd=str(helpers.REPO))
+                            cwd=str(helpers.REPO), **helpers.NO_WINDOW)
 
 
 def element_centre(site, path, selector, width=1280, height=800):

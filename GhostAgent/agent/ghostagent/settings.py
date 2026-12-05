@@ -94,6 +94,10 @@ DEFAULT_SETTINGS = {
     "profile_on_stick": True,
     "web_ui": False,
     "external_server_key": "",
+    # The terminal tools (Linux only): commands the user approved, run as the user, never as root.
+    "terminal": True,
+    "terminal_timeout_seconds": 600,  # 0 = no limit
+    "terminal_rules": [],  # what a run nobody attends may run (see termrules.py)
 }
 
 # Tried in this order when "backend" is "auto". The first build that sees a usable GPU wins.
@@ -140,6 +144,7 @@ SETTING_MIN = {
     "top_p": 0.0, "min_p": 0.0, "max_tokens": 0, "seed": -1, "settle_seconds": 0.0,
     "checkpoint_min_step": 0, "ctx_checkpoints": 0, "cache_ram_mib": 0, "image_keep_after_evict": 1,
     "moe_cache_mib": 0, "moe_cache_cap_mib": 0, "moe_cache_cpu_share": 0.0, "op_offload_min_batch": 1,
+    "terminal_timeout_seconds": 0,
 }
 SETTING_MAX = {"port": 65535, "top_p": 1.0, "min_p": 1.0, "settle_seconds": 60.0, "moe_cache_cpu_share": 1.0}
 # llama.cpp keeps the sampling seed in 32 bits (and -1 means a random one), so a bigger seed would be
@@ -228,6 +233,11 @@ def coerce_setting(key, value, default):
         if value and not re.match(r"^https?://[^/\s]+$", value, re.I):
             raise BadSetting("an address such as http://127.0.0.1:8080, or empty")
         return value
+    if key == "terminal_rules":
+        # Each rule is one command, kept whole: never split into words like extra_server_args.
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise BadSetting("a list of commands in quotes, such as [\"git status\", \"git log *\"]")
+        return [v.strip() for v in value if v.strip()]
     if isinstance(default, bool):
         if isinstance(value, bool):
             return value

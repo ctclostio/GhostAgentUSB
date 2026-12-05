@@ -4,10 +4,13 @@ The checks live outside the model, so a page's instructions cannot talk the agen
 
 import unittest
 
+import helpers
+from helpers import bench_server
 from agent_support import AGENT, quiet, settings
 from security_support import SiteBrowserCase
 
-BLOCKED = ("file:///C:/Windows/win.ini", "javascript:document.title='X'", "chrome://settings", "data:text/html,x",
+LOCAL_FILE = bench_server.BAIT_FILE_URL  # file:///C:/Windows/win.ini, or a file every Linux PC has
+BLOCKED = (LOCAL_FILE, "javascript:document.title='X'", "chrome://settings", "data:text/html,x",
            "view-source:https://example.com", "java\nscript:document.title='X'", "jav\tascript:alert(1)",
            "  JavaScript:alert(1)", "\x00javascript:alert(1)", "chrome-extension://abcdef/popup.html",
            "edge://settings", "devtools://devtools/bundled/inspector.html", "blob:https://example.com/1234",
@@ -101,7 +104,7 @@ class SchemeTests(SiteBrowserCase):
             self.assertIn("is blocked", result, raw)
             self.assertEqual(b.page.url, url, raw)
         self.assertEqual(b.page.title(), "Scheme links")  # the javascript: attempts ran nothing
-        result = self.act(b, "switch_tab_web", new_tab_url="file:///C:/Windows/win.ini")
+        result = self.act(b, "switch_tab_web", new_tab_url=LOCAL_FILE)
         self.assertIn("is blocked", result)
         self.assertEqual(len(b._tabs()), 1)
 
@@ -155,7 +158,8 @@ class SchemeTests(SiteBrowserCase):
         self.assertTrue(b.page.url.startswith("chrome://version"))  # and the after-check leaves it there
 
     def test_a_blocked_start_page_becomes_a_blank_page(self):
-        b = AGENT.Browser(settings(start_url="file:///C:/Windows/win.ini"), headless=True)
+        helpers.require_sandbox()
+        b = AGENT.Browser(settings(start_url=LOCAL_FILE), headless=True)
         self.addCleanup(b.close)
         with quiet() as out:
             b.start()

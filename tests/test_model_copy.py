@@ -5,6 +5,7 @@ cleaned up when no profile uses a file any more.
 Every test points LOCALAPPDATA at its own temporary folder and copies small fake model files, with
 their sums in a temporary SHA256SUMS.txt; the real model and the real %LOCALAPPDATA% are never used."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -45,7 +46,7 @@ class CopyCase(unittest.TestCase):
         self.local = self.base / "LocalAppData"
         self.stick = self.base / "stick" / "models"
         self.stick.mkdir(parents=True)
-        patcher = mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.local)})
+        patcher = mock.patch.dict(os.environ, helpers.pc_env(self.local))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.dest = AGENT.model_cache_dir()
@@ -134,7 +135,7 @@ class CopyFileTests(CopyCase):
         self.assertEqual(got, src)
         self.assertEqual(len(notes), 1)
         self.assertIn("The model on the USB drive is damaged", notes[0])
-        self.assertIn("Build GhostAgent.cmd", notes[0])
+        self.assertIn(helpers.BUILD_SCRIPT, notes[0])
         self.assertEqual(list(self.dest.iterdir()), [])  # neither a copy nor a part is left
 
     def test_the_pin_in_profiles_is_used_without_sums_file(self):
@@ -300,7 +301,7 @@ class BeginTests(CopyCase):
         files = [self.model(size=400_000), self.model("Holo4-35B-A3B-mmproj-f16.gguf", 50_000, 2)]
         s = settings(model=str(files[0]), mmproj=str(files[1]), copy_model_to_pc=True)
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cpu" / "llama-server.exe"
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         launched, awake = [], []
         server = AGENT.LlamaServer(s)
@@ -331,7 +332,7 @@ class BeginTests(CopyCase):
         files = [self.model(size=2_000_000), self.model("Holo4-35B-A3B-mmproj-f16.gguf", 50_000, 2)]
         s = settings(model=str(files[0]), mmproj=str(files[1]), copy_model_to_pc=True)
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cpu" / "llama-server.exe"
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True)
         launched = []
         server = AGENT.LlamaServer(s)
@@ -346,6 +347,7 @@ class BeginTests(CopyCase):
         with patch_agent("pick_backend", return_value=("cpu", exe, None)), \
                 patch_agent("COPY_CHUNK", 16 * 1024), \
                 mock.patch.object(AGENT.Progress, "add", slow_add), \
+                patch_agent("linux_inhibit_sleep", contextlib.nullcontext), \
                 mock.patch.object(AGENT.subprocess, "Popen", lambda args, **kw: launched.append(args) or Proc()), \
                 patch_agent("_hash_into", real_hash), quiet():
             server.begin(interactive=False)

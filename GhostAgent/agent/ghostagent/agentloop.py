@@ -7,7 +7,8 @@ import time
 import uuid
 from datetime import datetime
 
-from .console import LiveLine, c, clean, first_line, one_line, set_console_title
+from .console import (LiveLine, c, clean, console_only, first_line, line_editing, one_line, read_edited_line,
+                      remember_line, set_console_title)
 from .history import (answer_open_calls, count_images, drop_oldest_steps, image_chunks, old_result_steps,
                       shorten_old_results, trim_images, unique_call_ids)
 from .modelclient import StepCancelled, step_status_hint, stream_chat
@@ -17,7 +18,8 @@ from .prompts import system_prompt, task_message
 from .questions import _keyboard
 from .runstate import STOP
 from .steptrace import Trace, trace_args_summary, trace_url
-from .tools import canonical_args, describe_call, tool_list
+from .terminal import Terminal, TerminalBlocked, terminal_observation
+from .tools import TERMINAL_TOOL_NAMES, canonical_args, describe_call, terminal_offered, tool_list
 
 
 # --------------------------------------------------------------------------------------------
@@ -49,6 +51,9 @@ MAX_FAILED_REPLIES = 3
 SKIPPED_AFTER_CHANGE = "Skipped: the page changed after an earlier call in this step."
 SKIPPED_AFTER_FAILURE = "Skipped: an earlier call in this step did not succeed."
 SKIPPED_AFTER_ANSWER = "Skipped: the task ended with the answer."
+SKIPPED_AFTER_PLAN = ("Skipped: the user was asked about the plan first, and may have changed it. Read the result of "
+                      "terminal_plan, then call terminal_run.")
+SKIPPED_AFTER_BLOCK = "Skipped: the task ended, because a terminal command was outside the pre-approved rules."
 NOT_RUN_STOPPED = "Not run: the user stopped the task."
 ANSWER_DELIVERED = "Answer delivered to the user."
 
@@ -72,6 +77,9 @@ class Agent:
         self.started = None        # when this conversation began (the date in its system prompt)
         self.note = None           # the browser's note in this conversation's system prompt
         self.trace = Trace(settings)
+        # The terminal tools (Linux only, setting "terminal"); None when the model is not offered them.
+        self.terminal = Terminal(settings) if terminal_offered(settings) else None
+        self.terminal_only = False  # every call of the last step was a terminal tool: no new screenshot
         # The last task: task_id, steps, outcome (answer|error|cancelled|max_steps), wall_s, and the
         # outcome the model gave with its answer (tool_schema "h"), if any.
         self.last = None
@@ -84,6 +92,8 @@ class Agent:
         self.used = 0
         self.tasks = 0
         self.summary_due = bool(self.history)
+        if getattr(self, "terminal", None) is not None:
+            self.terminal.new_conversation()  # its saved output belongs to the old conversation
 
     def reset(self):
         """Unattended runs: the next task starts with nothing from the earlier ones."""
@@ -152,6 +162,8 @@ class Agent:
                     end()
                 except Exception:
                     pass
+            if self.terminal is not None:
+                self.terminal.end_task()  # an approved plan ends with its task
 
     def _location(self):
         where = getattr(self.browser, "location", None)
@@ -195,6 +207,9 @@ class Agent:
         if refit:
             # refit_window_each_task: a window the user maximized between tasks gets its size back.
             refit()
+        if self.terminal is not None:
+            self.terminal.begin_task(task)  # the user's own words, shown above a plan they are asked about
+        self.terminal_only = False
         self._start_task(task)
         messages = self.messages
         limit = int(s["max_steps"])
@@ -219,7 +234,12 @@ class Agent:
                         # every step is still there then.)
                         self.summary_due = True
                 t_obs = time.perf_counter()
-                messages.append(self.browser.observation(bring_to_front=step == 1))
+                text_only = self.terminal_only and step > 1
+                if text_only:
+                    # The last step only used the terminal: the page is what it was, so no screenshot.
+                    messages.append(terminal_observation(getattr(self.browser, "last_url", None)))
+                else:
+                    messages.append(self.browser.observation(bring_to_front=step == 1))
                 if checkin > 0 and step > 1 and (step - 1) % checkin == 0:
                     with_alert(messages[-1], CHECKIN_ALERT.format(n=step - 1))
                 rec["t_observation"] = round(time.perf_counter() - t_obs, 3)
@@ -233,8 +253,9 @@ class Agent:
                     shorten_old_results(messages, everywhere=trimmed, steps=old_result_steps(s["image_budget"]),
                                         since=0 if trimmed else first_shot)
                 rec["images_in_prompt"] = count_images(messages)
-                rec["url"] = trace_url(getattr(self.browser, "last_url", None))
-                rec.update(getattr(self.browser, "last_shot", None) or {})
+                if not text_only:
+                    rec["url"] = trace_url(getattr(self.browser, "last_url", None))
+                    rec.update(getattr(self.browser, "last_shot", None) or {})
                 if STOP.is_set():
                     raise StepCancelled()
                 # No task text in the page: the site's own scripts can read anything drawn into it.
@@ -315,7 +336,7 @@ class Agent:
                 answer = self._run_calls(todo, msg, rec)
                 if answer is not None:
                     self.history.append((task, one_line(answer, 600)))
-                    return answer, "answer"
+                    return answer, "blocked" if self.last.get("terminal_blocked") else "answer"
                 if STOP.is_set():
                     raise StepCancelled()
             except (StepCancelled, KeyboardInterrupt):
@@ -340,6 +361,7 @@ class Agent:
         answer = outcome = None
         skip = None
         executed, settled = [], []
+        ran, after_plan = [], False
         for call, name, args in todo:
             if skip is None and answer is not None:
                 skip = SKIPPED_AFTER_ANSWER
@@ -356,15 +378,31 @@ class Agent:
                 continue
             print(c("    does:   " + clean(describe_call(name, args)), "36"))
             before = self._location()
+            ran.append(name)
             try:
-                result = self.browser.execute(name, args)
-                ok = bool(getattr(self.browser, "last_ok", True))
+                if name in TERMINAL_TOOL_NAMES and self.terminal is not None:
+                    result, ok = self.terminal.execute(name, args)
+                    if name == "terminal_plan":
+                        after_plan = True
+                else:
+                    result = self.browser.execute(name, args)
+                    ok = bool(getattr(self.browser, "last_ok", True))
+            except TerminalBlocked as e:
+                # A run nobody attends, and a command outside the pre-approved rules: nothing ran, and the
+                # task ends here by the agent's own decision, with this as its answer (outcome "blocked").
+                answer, outcome = e.answer(), "blocked"
+                self.last["terminal_blocked"] = [command for command, _ in e.uncovered]
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": answer})
+                answer_open_calls(messages, SKIPPED_AFTER_BLOCK)
+                rec["error"] = rec["error"] or "terminal: outside the pre-approved rules"
+                print(c("    " + clean(answer), "33"))
+                break
             except Exception as e:
                 result = f"Error: {first_line(e)}"
                 ok = False
                 rec["error"] = rec["error"] or first_line(e)
                 print(c("    " + clean(result), "33"))
-            timed = getattr(self.browser, "last_timings", None) or {}
+            timed = {} if name in TERMINAL_TOOL_NAMES else getattr(self.browser, "last_timings", None) or {}
             if timed.get("execute") is not None:
                 executed.append(timed["execute"])
             if timed.get("settle") is not None:
@@ -376,10 +414,13 @@ class Agent:
                 break
             if not ok:
                 skip = SKIPPED_AFTER_FAILURE
+            elif after_plan:
+                skip = SKIPPED_AFTER_PLAN
             elif before is not None and self._location() != before:
                 skip = SKIPPED_AFTER_CHANGE
         rec["t_execute"] = round(sum(executed), 3) if executed else None
         rec["t_settle"] = round(sum(settled), 3) if settled else None
+        self.terminal_only = bool(ran) and all(name in TERMINAL_TOOL_NAMES for name in ran) and self.terminal is not None
         if answer is not None:
             self.last["answer_outcome"] = outcome
         return answer
@@ -397,6 +438,10 @@ HELP = """  Type a task in plain English and press Enter, for example:
              /help  this text     /quit  exit (or just close the window)
              /copy  copy the last answer to the clipboard
              /forget-pc  remove what GhostAgent keeps on this PC (model copy, browser cache, screenshots)"""
+# One more line of help where the terminal tools are offered (tools.terminal_offered).
+TERMINAL_HELP = """  The agent can also run commands in a terminal, as you and never as root: it shows you the whole
+  plan first and runs nothing before you type y (or yes). Set "terminal" to false in settings.json
+  to switch that off."""
 
 # What the agent shows inside a web page. Never the task or the answer: the site's own scripts can
 # read anything drawn into its page.
@@ -412,11 +457,22 @@ PASTE_GAP_SECONDS = 0.15
 def read_task(prompt, keyboard=None, clock=time.monotonic, nap=time.sleep):
     """A task typed or pasted at the Task> prompt, as one text (a multi-line paste joined with line
     breaks). keyboard: what tells whether more keys are waiting (msvcrt, or a stand-in in tests);
-    None = the console's, and no waiting at all without one (input redirected)."""
+    None = the console's, and no waiting at all without one (input redirected). In a Linux terminal
+    (a keyboard with raw(), LinuxKeys) the lines after the first are read key by key: see
+    _rest_of_paste."""
+    # Linux, at the terminal itself: the first line is read with line editing (the arrow keys work).
+    edited = read_edited_line(prompt) if keyboard is None and line_editing() else None
+    if edited is not None:
+        kb = _keyboard()
+        task = _rest_of_paste([edited], kb, clock, nap, shown=False) if hasattr(kb, "raw") else edited
+        remember_line(task)
+        return task
     lines = [input(prompt)]
     kb = keyboard if keyboard is not None else _keyboard()
     if kb is None:
         return lines[0]
+    if hasattr(kb, "raw"):
+        return _rest_of_paste(lines, kb, clock, nap)
     while True:
         deadline = clock() + PASTE_GAP_SECONDS
         while not kb.kbhit():
@@ -427,3 +483,53 @@ def read_task(prompt, keyboard=None, clock=time.monotonic, nap=time.sleep):
             lines.append(input(""))
         except EOFError:
             return "\n".join(line.rstrip() for line in lines)
+
+
+def _rest_of_paste(lines, kb, clock, nap, shown=True):
+    """read_task in a Linux terminal, after input() has returned the first line. A terminal keeps
+    whole lines back for input() but says nothing about a last line that has no line break yet, which
+    is how most pasted text ends: read the usual way, the task would start without that line. So what
+    follows the first line is read key by key here. Lines that are waiting, or that follow within
+    PASTE_GAP_SECONDS, belong to the same task; a line that has been started waits for its Enter,
+    as it does on Windows. Ctrl+C drops the whole task (KeyboardInterrupt), Ctrl+D ends it where it is."""
+    def task():
+        return "\n".join(line.rstrip() for line in lines + (["".join(buf)] if buf else []))
+
+    buf = []  # the line being read
+    # What was waiting when the first line was taken is on the screen already (the terminal showed it
+    # as it came in); what comes after that is shown here. shown=False: the first line was read with
+    # line editing, during which the terminal shows nothing by itself, so all of it is shown here.
+    on_screen = shown
+    with kb.raw():
+        deadline = clock() + PASTE_GAP_SECONDS
+        while True:
+            if not kb.kbhit():
+                on_screen = False
+                # (_closed: the terminal is gone, so no Enter will ever come)
+                if getattr(kb, "_closed", False) or (not buf and clock() >= deadline):
+                    return task()
+                nap(0.01)
+                continue
+            ch = kb.getwch()
+            if ch in ("\r", "\n"):
+                lines.append("".join(buf))
+                buf = []
+                if not on_screen:
+                    console_only("")
+                deadline = clock() + PASTE_GAP_SECONDS
+            elif ch == "\x03":  # Ctrl+C arriving as a key instead of a signal
+                raise KeyboardInterrupt
+            elif ch == "\x04":
+                if not on_screen:
+                    console_only("")
+                return task()
+            elif ch in ("\x00", "\xe0"):  # arrows and function keys come as two codes: ignore both
+                kb.getwch()
+            elif ch == "\x08":
+                if buf:
+                    buf.pop()
+                    console_only("\b \b", end="")
+            elif ch == "\t" or ch.isprintable():
+                buf.append(ch)
+                if not on_screen:
+                    console_only(" " if ch == "\t" else ch, end="")

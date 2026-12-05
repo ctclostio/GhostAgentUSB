@@ -12,9 +12,10 @@ from pathlib import Path
 import helpers
 from agent_support import AGENT, quiet, reset_stop, scratch_paths, settings
 
-CHROMIUM = next(iter(sorted(helpers.BROWSERS.glob("chromium-*/chrome-win64/chrome.exe"))), None)
+CHROMIUM = next(iter(sorted(helpers.BROWSERS.glob(helpers.CHROMIUM_GLOB))), None)
 
 
+@helpers.needs_sandbox  # the stand-in Chrome is started the way a user's is: with its sandbox
 @unittest.skipUnless(CHROMIUM, "the bundled Chromium is missing")
 class AttachedBrowserTests(unittest.TestCase):
     @classmethod
@@ -45,7 +46,7 @@ class AttachedBrowserTests(unittest.TestCase):
              "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--mute-audio",
              "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=helpers.CREATE_NO_WINDOW)
+            **helpers.NO_WINDOW)
 
         class ThrowawayChrome(AGENT.UserBrowser):
             def find(self):

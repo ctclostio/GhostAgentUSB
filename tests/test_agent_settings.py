@@ -2,6 +2,7 @@
 user's changes in settings.json, and setup problems (model files, RAM, a read-only drive) are
 reported before anything slow or interactive happens."""
 
+import copy
 import json
 import os
 import shutil
@@ -12,6 +13,12 @@ from pathlib import Path
 
 import helpers
 from agent_support import AGENT, patch_agent, quiet, settings
+
+
+def shipped_settings():
+    """Every setting at its shipped default (agent_support.settings() switches the terminal tools off
+    for the other tests; here the files themselves are what is tested)."""
+    return copy.deepcopy(AGENT.DEFAULT_SETTINGS)
 
 # The settings.json that shipped before settings.default.json existed (version 0.2), as a user who
 # chose copy_model_to_pc and the bundled browser would have it.
@@ -206,14 +213,14 @@ class SettingsValueTests(SettingsCase):
         self.assertIn("settings.json has a mistake at line 3, column 13", out)
         self.assertEqual(self.asked.call_count, 1)
         self.assertIn("Press Enter", self.asked.call_args[0][0])
-        self.assertEqual(s, settings())
+        self.assertEqual(s, shipped_settings())
         self.assertEqual(self.user.read_text(encoding="utf-8"), raw)  # never overwritten
         with self.assertRaises(SystemExit):  # unattended runs stop instead of running with the wrong settings
             self.load(raw=raw, interactive=False)
 
     def test_not_an_object(self):
         s, out = self.load(raw='["browser", "bundled"]')
-        self.assertEqual(s, settings())
+        self.assertEqual(s, shipped_settings())
         self.assertIn("one JSON object", out)
 
 
@@ -246,21 +253,21 @@ class SettingsFilesTests(SettingsCase):
         self.assertTrue((helpers.REPO / "GhostAgent" / "settings.default.json").is_file())
         if shutil.which("git") and (helpers.REPO / ".git").exists():
             r = subprocess.run(["git", "check-ignore", "-q", "--no-index", "GhostAgent/settings.json"],
-                               cwd=str(helpers.REPO), creationflags=helpers.CREATE_NO_WINDOW)
+                               cwd=str(helpers.REPO), **helpers.NO_WINDOW)
             self.assertEqual(r.returncode, 0)
             r = subprocess.run(["git", "check-ignore", "-q", "--no-index", "GhostAgent/settings.default.json"],
-                               cwd=str(helpers.REPO), creationflags=helpers.CREATE_NO_WINDOW)
+                               cwd=str(helpers.REPO), **helpers.NO_WINDOW)
             self.assertEqual(r.returncode, 1)
 
     def test_first_start_creates_a_settings_file_with_only_a_note(self):
         self.assertFalse(self.user.exists())
         s, out = self.load()
-        self.assertEqual(s, settings())
+        self.assertEqual(s, shipped_settings())
         doc = json.loads(self.user.read_text(encoding="utf-8"))
         self.assertEqual(list(doc), ["_note"])
         self.assertIn("settings.default.json", doc["_note"])
         s2, out2 = self.load()  # the second start reads it without a word
-        self.assertEqual(s2, settings())
+        self.assertEqual(s2, shipped_settings())
         self.assertEqual(out2.strip(), "")
 
     def test_users_file_is_left_as_it_is(self):
@@ -312,7 +319,7 @@ class SettingsFilesTests(SettingsCase):
     def test_read_only_folder_needs_no_settings_file(self):
         with patch_agent("write_user_settings", side_effect=PermissionError("read-only")):
             s, out = self.load()
-        self.assertEqual(s, settings())
+        self.assertEqual(s, shipped_settings())
         self.assertEqual(out.strip(), "")
 
 
@@ -335,7 +342,7 @@ class PreflightModelTests(unittest.TestCase):
             AGENT.check_model_files(s)
         msg = str(cm.exception.code)
         self.assertIn("The model file is incomplete (0.0 of 21.3 GB)", msg)
-        self.assertIn("Run Build GhostAgent.cmd again", msg)
+        self.assertIn(f"Run {helpers.BUILD_SCRIPT} again", msg)
         self.assertEqual(AGENT.gb(12_100_000_000), "12.1")
 
     def test_mmproj_and_other_sizes(self):
@@ -421,10 +428,10 @@ class ReadOnlyDriveTests(unittest.TestCase):
         if not user or not shutil.which("icacls"):
             self.skipTest("needs icacls and USERNAME")
         r = subprocess.run(["icacls", str(stick), "/deny", f"{user}:(OI)(CI)(W)"], capture_output=True, text=True,
-                           creationflags=helpers.CREATE_NO_WINDOW)
+                           **helpers.NO_WINDOW)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.addCleanup(subprocess.run, ["icacls", str(stick), "/remove:d", user], capture_output=True,
-                        creationflags=helpers.CREATE_NO_WINDOW)
+                        **helpers.NO_WINDOW)
         with self.assertRaises(OSError):
             (stick / "probe").write_bytes(b"x")
         with helpers.isolated_env() as base:
@@ -443,9 +450,12 @@ class ReadOnlyDriveTests(unittest.TestCase):
 
     def test_writable_drive_stays(self):
         stick = helpers.temp_dir(self, "stick-")
-        with patch_agent("LOGS", stick / "logs"):
+        # The profile too: off Windows its drive is tried as well (for the links Chromium needs), and
+        # that must be this scratch folder and not the real drive.
+        with patch_agent("LOGS", stick / "logs"), patch_agent("PROFILE", stick / "browser-profile"):
             self.assertIsNone(AGENT.ensure_writable_data())
             self.assertEqual(AGENT.LOGS, stick / "logs")
+            self.assertEqual(AGENT.PROFILE, stick / "browser-profile")
             self.assertEqual(list((stick / "logs").iterdir()), [])  # the probe file is gone again
 
 

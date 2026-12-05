@@ -15,7 +15,7 @@ the same sequence. Two modes:
 For every step it records cache_n, prompt_n, prompt_ms, predicted_n and tokens per second from the
 reply's timings, and, with --server-log, what the server logged while serving it: decode calls (prompt
 batches plus image batches; batches over 32 tokens counted separately), image encode ms and
-"making room" lines. --server-pid adds the server's peak RAM (working set); --vram samples its GPU
+"making room" lines. --server-pid adds the server's peak RAM (working set; on Linux VmHWM); --vram samples its GPU
 memory with nvidia-smi. Results go to a JSONL file plus a .summary.json next to it.
 
 Compare like with like: a replay should start on a freshly started server. Within one replay, a
@@ -45,6 +45,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CREATE_NO_WINDOW = 0x08000000
+# subprocess takes creationflags on Windows only (anywhere else it raises ValueError).
+NO_WINDOW = {"creationflags": CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 MIME ={".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 EXT = {v: k for k, v in MIME.items() if k != ".jpeg"}
 
@@ -264,8 +266,24 @@ class _PMC(ctypes.Structure):
                 ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
 
 
+def proc_status_mib(text):
+    """(resident, peak resident) in MiB from the text of Linux's /proc/<pid>/status (VmRSS and
+    VmHWM, in kB), or None when it has neither (a kernel thread, a process that has gone)."""
+    kb = {m.group(1): int(m.group(2)) for m in re.finditer(r"^(VmRSS|VmHWM):\s*(\d+)\s*kB", text, re.M)}
+    if "VmRSS" not in kb and "VmHWM" not in kb:
+        return None
+    rss = kb.get("VmRSS", kb.get("VmHWM"))
+    return round(rss / 1024, 1), round(max(rss, kb.get("VmHWM", rss)) / 1024, 1)
+
+
 def process_memory_mib(pid):
-    """(working set, peak working set) of a process in MiB, or None (Windows only)."""
+    """(working set, peak working set) of a process in MiB, or None (Windows, and Linux through
+    /proc: resident memory and its high-water mark)."""
+    if sys.platform.startswith("linux") and pid:
+        try:
+            return proc_status_mib(Path(f"/proc/{int(pid)}/status").read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            return None
     if sys.platform != "win32" or not pid:
         return None
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -307,7 +325,7 @@ class VramSampler(threading.Thread):
         while self.exe and not self.halt.is_set():
             try:
                 out = subprocess.run([self.exe, "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                                     capture_output=True, text=True, timeout=10, creationflags=CREATE_NO_WINDOW).stdout
+                                     capture_output=True, text=True, timeout=10, **NO_WINDOW).stdout
                 self.peak = max(self.peak, parse_nvidia_smi(out, self.pid))
             except (OSError, subprocess.SubprocessError):
                 pass

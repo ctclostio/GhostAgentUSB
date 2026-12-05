@@ -85,7 +85,9 @@ class SiteBrowserCase(unittest.TestCase):
 
     def start(self, path, task="", ask=None, **over):
         """A browser at a site page, with a task begun. ask: answers for the console questions (the
-        browser then counts as having someone at the console); None = nobody to ask."""
+        browser then counts as having someone at the console); None = nobody to ask. For root off
+        Windows the test is skipped: the browser's sandbox cannot start there."""
+        helpers.require_sandbox()
         over.setdefault("settle_seconds", 0.1)
         b = AGENT.Browser(settings(**over), headless=True)
         self.addCleanup(b.close)

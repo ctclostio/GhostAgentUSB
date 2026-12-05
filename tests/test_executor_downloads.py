@@ -2,6 +2,7 @@
 tests) under names that replace nothing, marked as coming from the internet, stopped when larger than
 download_max_mb, and cancelled when downloads are off."""
 
+import os
 from pathlib import Path
 
 import helpers
@@ -29,6 +30,16 @@ class DownloadTests(SiteBrowserCase):
         self.assertEqual(self.files(), ["ghostagent-small (1).txt", "ghostagent-small.txt"])
         saved = Path(AGENT.download_folder()) / "ghostagent-small.txt"
         self.assertEqual(saved.read_bytes()[:30], b"GhostAgent benchmark download.")
+        if not helpers.WINDOWS:
+            # No Zone.Identifier file beside the download (the two names above are all there is):
+            # the file cannot be run, and it carries the address it came from where the drive can.
+            self.assertEqual(saved.stat().st_mode & 0o111, 0)
+            try:
+                origin = os.getxattr(saved, "user.xdg.origin.url").decode()
+            except OSError:
+                self.skipTest("the scratch folder keeps no extended attributes")
+            self.assertEqual(origin, self.site.url("/download/small.txt"))
+            return
         try:
             zone = Path(str(saved) + ":Zone.Identifier").read_text(encoding="ascii")
         except OSError:

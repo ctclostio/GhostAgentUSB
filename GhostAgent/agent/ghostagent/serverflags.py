@@ -1,12 +1,13 @@
 """The llama-server flags the agent may pass, and which of them the installed build knows."""
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
 
 from . import paths
-from .winproc import CREATE_NO_WINDOW, LLAMA_SERVER_WHAT, blocked_message
+from .winproc import LLAMA_SERVER_WHAT, blocked_message, spawn_flags
 
 
 # --------------------------------------------------------------------------------------------
@@ -44,9 +45,17 @@ def parse_help_flags(text):
 
 def build_fingerprint(exe):
     """Size and modification time of llama-server.exe and the DLLs that hold its code (the .exe itself
-    is a small launcher that is the same in every release)."""
+    is a small launcher that is the same in every release). On Linux those are llama-server,
+    libllama-server-impl.so and libllama-common.so with whatever version its name ends in."""
     parts = []
-    for p in (exe, exe.with_name("llama-server-impl.dll"), exe.with_name("llama-common.dll")):
+    files = (exe, exe.with_name("llama-server-impl.dll"), exe.with_name("llama-common.dll"))
+    if os.name != "nt":
+        try:
+            common = sorted(exe.parent.glob("libllama-common.so*"))
+        except OSError:
+            common = []
+        files = (exe, exe.with_name("libllama-server-impl.so"), *common)
+    for p in files:
         try:
             st = p.stat()
             parts.append(f"{p.name}:{st.st_size}:{st.st_mtime_ns}")
@@ -58,11 +67,12 @@ def build_fingerprint(exe):
 def server_flags(exe):
     """The flags this llama-server build knows, from its --help, or None when they cannot be read (then
     every flag is passed, as before). The answer is kept in logs\\server-flags-cache.json for as long
-    as the build's files are unchanged, so --help runs once per build."""
+    as the build's files are unchanged, so --help runs once per build. A Linux build is kept there
+    as linux-<build>, apart from the Windows build of the same name on the same drive."""
     if not Path(exe).is_file():
         return None
     cache_file = paths.LOGS / "server-flags-cache.json"
-    key = exe.parent.name
+    key = exe.parent.name if os.name == "nt" else "linux-" + exe.parent.name
     fingerprint = build_fingerprint(exe)
     try:
         cache = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -75,7 +85,7 @@ def server_flags(exe):
         return set(entry["flags"])
     try:
         out = subprocess.run([str(exe), "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             timeout=60, creationflags=CREATE_NO_WINDOW, cwd=str(exe.parent))
+                             timeout=60, cwd=str(exe.parent), **spawn_flags(no_window=True))
     except OSError as e:
         msg = blocked_message(e, LLAMA_SERVER_WHAT)
         if msg:

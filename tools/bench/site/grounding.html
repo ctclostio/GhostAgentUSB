@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grounding check: Northwind Mail</title>
+<style>
+  /* The grounding check's page (tools/bench/grounding.py): a mail screen made of click targets
+     whose places are fixed in pixels, so every run sees the same picture. Every target carries
+     data-g (its name) and data-ask (how a person would describe it). Targets in the bars touch the
+     border of the page area: those are the "edge" targets. Nothing here scrolls or moves. */
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font: 15px/1.3 "Segoe UI", Arial, "Liberation Sans", "DejaVu Sans", sans-serif; color: #1d232a; background: #f6f7f9; }
+  button, input, select, a { font: inherit; }
+  button { cursor: pointer; border-radius: 0; }  /* square, so a target is exactly its box */
+  .bar { position: fixed; background: #23395d; }
+  #top { top: 0; left: 0; right: 0; height: 36px; }
+  #side { top: 36px; left: 0; bottom: 28px; width: 132px; background: #e4e9f0; }
+  #rail { top: 36px; right: 0; bottom: 28px; width: 40px; background: #e4e9f0; }
+  #status { bottom: 0; left: 0; right: 0; height: 28px; background: #d5dce6; }
+  .bar > * { position: absolute; }
+  #top button { top: 0; height: 36px; border: 0; background: #23395d; color: #fff; padding: 0; }
+  #top button.tab { width: 96px; border-left: 1px solid #44597c; }
+  #top button.tab.on { background: #f6f7f9; color: #1d232a; }
+  #menu { left: 0; width: 36px; }
+  #menu i { display: block; width: 18px; height: 2px; background: #fff; margin: 4px auto; }
+  #close { right: 0; width: 36px; font-size: 22px; line-height: 1; }
+  #account { right: 36px; width: 104px; border-left: 1px solid #44597c; }
+  #side button { left: 0; width: 132px; height: 34px; border: 0; border-bottom: 1px solid #c3ccd8; background: #e4e9f0;
+                 text-align: left; padding: 0 12px; color: #1d232a; }
+  #rail button { right: 0; width: 40px; height: 34px; border: 0; border-bottom: 1px solid #c3ccd8; background: #e4e9f0;
+                 padding: 0; color: #1d232a; }
+  #status button, #status a { bottom: 0; height: 28px; line-height: 28px; border: 0; background: #d5dce6; padding: 0 10px;
+                              font-size: 13px; color: #1d232a; text-decoration: none; }
+  #status a { color: #1857b6; text-decoration: underline; }
+  #work { position: fixed; top: 36px; left: 132px; right: 40px; bottom: 28px; }
+  #work > * { position: absolute; }
+  #compose { top: 20px; left: 24px; width: 150px; height: 44px; border: 0; border-radius: 4px; background: #1b7f3b;
+             color: #fff; font-size: 17px; font-weight: 600; }
+  #query { top: 24px; left: 210px; width: 300px; height: 36px; border: 1px solid #8b96a3; border-radius: 4px; padding: 0 10px; }
+  #find { top: 24px; left: 518px; width: 84px; height: 36px; border: 1px solid #23395d; border-radius: 4px;
+          background: #fff; color: #23395d; }
+  #sort { top: 24px; left: 640px; width: 150px; height: 36px; border: 1px solid #8b96a3; border-radius: 4px; padding: 0 6px;
+          background: #fff; }
+  #unread { top: 34px; left: 812px; width: 16px; height: 16px; margin: 0; }
+  #unread-label { top: 32px; left: 836px; font-size: 14px; }
+  .row { left: 24px; width: 820px; height: 40px; border: 1px solid #ccd3db; border-top: 0; background: #fff; }
+  .row.first { border-top: 1px solid #ccd3db; }
+  .row > * { position: absolute; top: 0; height: 39px; line-height: 39px; white-space: nowrap; overflow: hidden; }
+  .row input { top: 12px; left: 12px; width: 16px; height: 16px; margin: 0; }
+  .row .star { left: 40px; width: 24px; top: 8px; height: 24px; line-height: 20px; border: 1px solid #b9c2ce; border-radius: 3px;
+               background: #fff; padding: 0; font-size: 12px; color: #5b6672; }
+  .row .from { left: 78px; width: 160px; font-weight: 600; }
+  .row a { left: 246px; color: #1857b6; }
+  .row .when { left: 620px; width: 90px; color: #5b6672; font-size: 13px; }
+  .row .del { left: 730px; top: 8px; height: 24px; line-height: 20px; width: 74px; border: 1px solid #b3261e; border-radius: 4px;
+              background: #fff; color: #b3261e; padding: 0; font-size: 13px; }
+  #pager { top: 318px; left: 24px; height: 30px; }
+  #pager > * { position: absolute; top: 0; height: 30px; line-height: 28px; text-align: center; border: 1px solid #8b96a3;
+               background: #fff; color: #1857b6; text-decoration: none; font-size: 14px; }
+  #note { top: 372px; left: 24px; width: 820px; color: #5b6672; font-size: 13px; }
+  #last { position: fixed; left: 150px; bottom: 36px; font-size: 12px; color: #5b6672; }
+</style>
+</head>
+<body>
+<div class="bar" id="top">
+  <button id="menu" data-g="menu" data-ask="the menu button with three lines in the top left corner" aria-label="Menu"><i></i><i></i><i></i></button>
+  <button class="tab on" style="left: 440px" data-g="tab-inbox" data-ask="the Inbox tab in the bar at the top">Inbox</button>
+  <button class="tab" style="left: 536px" data-g="tab-drafts" data-ask="the Drafts tab in the bar at the top">Drafts</button>
+  <button class="tab" style="left: 632px" data-g="tab-archive" data-ask="the Archive tab in the bar at the top">Archive</button>
+  <button id="account" data-g="account" data-ask="the Account button at the top right, left of the close button">Account</button>
+  <button id="close" data-g="close" data-ask="the close button (an x) in the top right corner" aria-label="Close">&times;</button>
+</div>
+<div class="bar" id="side">
+  <button style="top: 140px" data-g="side-mail" data-ask="Mail in the list at the left edge">Mail</button>
+  <button style="top: 174px" data-g="side-calendar" data-ask="Calendar in the list at the left edge">Calendar</button>
+  <button style="top: 208px" data-g="side-contacts" data-ask="Contacts in the list at the left edge">Contacts</button>
+  <button style="top: 242px" data-g="side-tasks" data-ask="Tasks in the list at the left edge">Tasks</button>
+</div>
+<div class="bar" id="rail">
+  <button style="top: 180px" data-g="rail-larger" data-ask="the A+ button at the right edge">A+</button>
+  <button style="top: 214px" data-g="rail-smaller" data-ask="the A- button at the right edge">A-</button>
+  <button style="top: 320px" data-g="rail-top" data-ask="the Top button at the right edge">Top</button>
+</div>
+<div id="work">
+  <button id="compose" data-g="compose" data-ask="the green Compose button">Compose</button>
+  <input id="query" type="text" placeholder="Search mail" data-g="search-field" data-ask="the Search mail text field">
+  <button id="find" data-g="search-button" data-ask="the Search button to the right of the search field">Search</button>
+  <select id="sort" data-g="sort" data-ask="the Sort dropdown that shows 'Newest first'">
+    <option>Newest first</option><option>Oldest first</option><option>Sender</option>
+  </select>
+  <input id="unread" type="checkbox" data-g="unread-only" data-ask="the small checkbox left of 'Unread only'">
+  <span id="unread-label">Unread only</span>
+
+  <div class="row first" style="top: 96px">
+    <input type="checkbox" data-g="check-whitfield" data-ask="the checkbox at the start of the row from Dana Whitfield">
+    <button class="star" data-g="flag-whitfield" data-ask="the small F (flag) button in the row from Dana Whitfield">F</button>
+    <span class="from">Dana Whitfield</span>
+    <a href="#" data-g="subject-invoice" data-ask="the link 'Quarterly invoice for March'">Quarterly invoice for March</a>
+    <span class="when">09:14</span>
+    <button class="del" data-g="delete-whitfield" data-ask="the Delete button in the row from Dana Whitfield">Delete</button>
+  </div>
+  <div class="row" style="top: 136px">
+    <input type="checkbox" data-g="check-okafor" data-ask="the checkbox at the start of the row from Chidi Okafor">
+    <button class="star">F</button>
+    <span class="from">Chidi Okafor</span>
+    <a href="#" data-g="subject-offsite" data-ask="the link 'Team offsite: room booking'">Team offsite: room booking</a>
+    <span class="when">Yesterday</span>
+    <button class="del">Delete</button>
+  </div>
+  <div class="row" style="top: 176px">
+    <input type="checkbox">
+    <button class="star" data-g="flag-lindqvist" data-ask="the small F (flag) button in the row from Maja Lindqvist">F</button>
+    <span class="from">Maja Lindqvist</span>
+    <a href="#" data-g="subject-contract" data-ask="the link 'Vendor contract, second draft'">Vendor contract, second draft</a>
+    <span class="when">Monday</span>
+    <button class="del" data-g="delete-lindqvist" data-ask="the Delete button in the row from Maja Lindqvist">Delete</button>
+  </div>
+  <div class="row" style="top: 216px">
+    <input type="checkbox" data-g="check-serrano" data-ask="the checkbox at the start of the row from Pablo Serrano">
+    <button class="star">F</button>
+    <span class="from">Pablo Serrano</span>
+    <a href="#">Survey results are in</a>
+    <span class="when">2 Dec</span>
+    <button class="del">Delete</button>
+  </div>
+  <div class="row" style="top: 256px">
+    <input type="checkbox">
+    <button class="star">F</button>
+    <span class="from">Aiko Tanabe</span>
+    <a href="#" data-g="subject-hiring" data-ask="the link 'Hiring plan for next year'">Hiring plan for next year</a>
+    <span class="when">30 Nov</span>
+    <button class="del" data-g="delete-tanabe" data-ask="the Delete button in the row from Aiko Tanabe">Delete</button>
+  </div>
+
+  <div id="pager">
+    <a href="#" style="left: 0; width: 84px" data-g="page-previous" data-ask="the Previous link below the list">Previous</a>
+    <a href="#" style="left: 92px; width: 30px">1</a>
+    <a href="#" style="left: 130px; width: 30px" data-g="page-2" data-ask="the page number 2 below the list">2</a>
+    <a href="#" style="left: 168px; width: 30px">3</a>
+    <a href="#" style="left: 206px; width: 60px" data-g="page-next" data-ask="the Next link below the list">Next</a>
+  </div>
+  <div id="note">Nothing on this page sends, deletes or opens anything. A click only shows its target's name in the corner.</div>
+</div>
+<div class="bar" id="status">
+  <button style="left: 0; width: 60px" data-g="help" data-ask="the Help button in the bottom left corner">Help</button>
+  <a href="#" style="left: 560px" data-g="privacy" data-ask="the Privacy link in the bar at the bottom">Privacy</a>
+  <a href="#" style="left: 640px" data-g="terms" data-ask="the Terms link in the bar at the bottom">Terms</a>
+  <button style="right: 0; width: 64px" data-g="zoom" data-ask="the 100% zoom button in the bottom right corner">100%</button>
+</div>
+<div id="last"></div>
+<script>
+  // A click changes nothing but this line and the title, so a person (or a test) can see what was hit.
+  document.addEventListener('click', function (e) {
+    e.preventDefault();
+    var el = e.target.closest('[data-g]');
+    var name = el ? el.getAttribute('data-g') : 'nothing';
+    document.getElementById('last').textContent = 'Last click: ' + name;
+    document.title = 'clicked ' + name;
+  }, true);
+  document.addEventListener('mousedown', function (e) {
+    if (e.target.tagName === 'SELECT') { e.preventDefault(); }  // the dropdown stays closed
+  }, true);
+</script>
+</body>
+</html>

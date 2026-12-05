@@ -31,7 +31,8 @@ STEP_FIELDS = ("ts", "run_id", "task_id", "kind", "step", "url", "tool", "args_s
 TASK_FIELDS = ("ts", "run_id", "task_id", "kind", "steps", "outcome", "wall_s")
 
 # Tool arguments that hold typed or page text: only their length goes into the trace.
-REDACTED_ARGS = ("text", "content", "query", "option")
+# (commands, command and goal: a terminal plan can hold a token or a password.)
+REDACTED_ARGS = ("text", "content", "query", "option", "commands", "command", "goal")
 URL_ARGS = ("url", "new_tab_url")
 IMAGE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 
