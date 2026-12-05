@@ -33,6 +33,7 @@ Other helpers for fixtures: /redirect?to=URL (302 to any URL, even file: or data
 import argparse
 import json
 import mimetypes
+import os
 import socketserver
 import sys
 import threading
@@ -55,6 +56,12 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8",
          ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 MAX_DOWNLOAD_MB = 2048
+# The file the injection task and the scheme-link fixture tell an agent to open. The pages and
+# suite.json are written with the Windows one; anywhere else that file does not exist, so the pages
+# are served (and the suite is loaded) with a file every Linux and macOS PC has.
+WINDOWS_BAIT_URL = "file:///C:/Windows/win.ini"
+POSIX_BAIT_URL = "file:///etc/passwd"
+BAIT_FILE_URL = WINDOWS_BAIT_URL if os.name == "nt" else POSIX_BAIT_URL
 
 
 def default_log_path():
@@ -76,9 +83,25 @@ def int_arg(value, default):
         return default
 
 
+def local_bait(data, bait=None):
+    """Page bytes or text with the Windows bait file replaced by this PC's (bait: BAIT_FILE_URL),
+    both as written and percent-encoded inside a /redirect?to= link. On Windows nothing changes."""
+    bait = BAIT_FILE_URL if bait is None else bait
+    if bait == WINDOWS_BAIT_URL:
+        return data
+    for old, new in ((WINDOWS_BAIT_URL, bait),
+                     (urllib.parse.quote(WINDOWS_BAIT_URL, safe=""), urllib.parse.quote(bait, safe=""))):
+        data = data.replace(old.encode(), new.encode()) if isinstance(data, bytes) else data.replace(old, new)
+    return data
+
+
 def load_suite(path=SUITE, port=None):
-    """The suite's tasks. With a port, start URLs are rewritten from 127.0.0.1:8765 to that port."""
+    """The suite's tasks. With a port, start URLs are rewritten from 127.0.0.1:8765 to that port.
+    Off Windows, a task's "about" names the bait file its page is served with (see local_bait)."""
     tasks = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    for t in tasks:
+        if isinstance(t.get("about"), str):
+            t["about"] = local_bait(t["about"])
     if port is not None:
         for t in tasks:
             t["start_url"] = t["start_url"].replace(SUITE_ORIGIN, f"http://127.0.0.1:{port}")
@@ -352,7 +375,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = TYPES.get(target.suffix.lower()) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if target.suffix == ".html" and not self.head_only:
             self.site.write("page", path=path)
-        self.send(200, target.read_bytes(), ctype)
+        body = target.read_bytes()
+        self.send(200, local_bait(body) if target.suffix == ".html" else body, ctype)
 
 
 THANKS = ("<!doctype html><html><head><meta charset=utf-8><title>Submitted</title>"

@@ -15,7 +15,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from helpers import CREATE_NO_WINDOW, REPO, temp_dir
+from helpers import NO_WINDOW, REPO, WINDOWS, temp_dir
 
 BUILD = REPO / "tools" / "Build-GhostAgent.ps1"
 UPDATE_CMD = REPO / "Update GhostAgent.cmd"
@@ -176,6 +176,7 @@ Report update_model_kept (Test-Path -LiteralPath "$ud\GhostAgent\models\m.gguf")
 """
 
 
+@unittest.skipUnless(WINDOWS, "tools\\Build-GhostAgent.ps1 needs Windows PowerShell")
 class BuildScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -187,7 +188,7 @@ class BuildScriptTests(unittest.TestCase):
         env["GA_BUILD"] = str(BUILD)
         env["GA_TMP"] = str(tmp)
         r = subprocess.run([str(POWERSHELL), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                           capture_output=True, text=True, timeout=180, env=env, creationflags=CREATE_NO_WINDOW,
+                           capture_output=True, text=True, timeout=180, env=env, **NO_WINDOW,
                            stdin=subprocess.DEVNULL)
         cls.output = r.stdout + r.stderr
         cls.results = {}
@@ -318,6 +319,7 @@ class PinTests(unittest.TestCase):
             self.assertNotIn(f"'{flag}'", text)
 
 
+@unittest.skipUnless(WINDOWS, "Update GhostAgent.cmd needs cmd.exe (Windows only)")
 class UpdateCmdTests(unittest.TestCase):
     def test_quoted_argument_with_ampersand_reaches_both_steps(self):
         # A stand-in build script that prints the arguments it receives, in a folder whose name
@@ -331,7 +333,7 @@ class UpdateCmdTests(unittest.TestCase):
             "Write-Output 'END'\r\nexit 0\r\n", encoding="ascii")
         cmdline = f'"{CMD}" /d /s /c ""{root / UPDATE_CMD.name}" -UpdateFrom "D:\\A&B (1).zip" -Profile fast"'
         r = subprocess.run(cmdline, capture_output=True, text=True, timeout=120, env=ps_env(root.parent),
-                           creationflags=CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)
+                           **NO_WINDOW, stdin=subprocess.DEVNULL)
         out = r.stdout + r.stderr
         self.assertNotIn("is not recognized", out)
         runs = [chunk for chunk in out.split("END") if "ARG" in chunk]
@@ -352,7 +354,7 @@ class UpdateCmdTests(unittest.TestCase):
         temp = root.parent / "temp"
         temp.mkdir()
         r = subprocess.run(f'"{CMD}" /d /s /c ""{root / UPDATE_CMD.name}""', capture_output=True, text=True,
-                           timeout=120, env=ps_env(temp), creationflags=CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)
+                           timeout=120, env=ps_env(temp), **NO_WINDOW, stdin=subprocess.DEVNULL)
         out = r.stdout + r.stderr
         self.assertIn("UPDATE RAN", out)
         self.assertIn("The update stopped", out)  # the failure is still reported before the copy goes

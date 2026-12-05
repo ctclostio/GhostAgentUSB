@@ -18,7 +18,7 @@ from pathlib import Path
 
 import helpers
 from agent_support import (AGENT, StubBrowser, call, make_agent, patch_agent, quiet, reset_stop, scratch_paths,
-                           set_agent, settings)
+                           set_agent, settings, stand_in_desktop)
 from security_support import SiteBrowserCase, use_keyboard
 
 DEVICE = {"id": "CUDA0", "name": "NVIDIA GeForce RTX 4090", "total": 24564, "free": 22000, "integrated": False}
@@ -48,7 +48,7 @@ class Proc:
 def start_server(test, s, device=DEVICE, backend="cuda13", supported=None, server=None, files=None):
     """LlamaServer.start with the build, the model files and Popen replaced: (args, server, printed)."""
     folder = scratch_paths(test)
-    exe = folder / "bin" / backend / "llama-server.exe"
+    exe = folder / "bin" / backend / AGENT.LLAMA_SERVER_EXE
     exe.parent.mkdir(parents=True, exist_ok=True)
     launched = []
     server = server or AGENT.LlamaServer(s)
@@ -190,6 +190,7 @@ class HideShortHomeTests(unittest.TestCase):
         AGENT._HOME_FORMS.clear()
         self.addCleanup(AGENT._HOME_FORMS.clear)
 
+    @unittest.skipUnless(helpers.WINDOWS, "short (8.3) folder names are a Windows matter")
     def test_the_short_form_of_the_home_folder_is_hidden_too(self):
         long_home = "C:\\Users\\Long Name Here"
         short_home = "C:\\Users\\LONGNA~1"
@@ -210,6 +211,7 @@ class HideShortHomeTests(unittest.TestCase):
             self.assertEqual(h("C:\\Users\\LONGNA~2\\x"), "C:\\Users\\LONGNA~2\\x")
         self.assertEqual(asked, [long_home])  # worked out once per home folder
 
+    @unittest.skipUnless(helpers.WINDOWS, "short (8.3) folder names are a Windows matter")
     def test_same_short_and_long_form_is_harmless(self):
         home = "C:\\Users\\bob"
         with mock.patch.object(AGENT.Path, "home", return_value=Path(home)), \
@@ -231,8 +233,11 @@ class PerAgentBrowserCacheTests(unittest.TestCase):
 
     def setUp(self):
         scratch_paths(self)
-        self.temp = helpers.temp_dir(self)
-        patcher = mock.patch.dict(AGENT.os.environ, {"TEMP": str(self.temp), "TMP": str(self.temp)})
+        stand_in_desktop(self)  # launch() below starts nothing real
+        self.base = helpers.temp_dir(self)
+        self.temp = helpers.browser_cache_home(self.base)  # the PC's TEMP folder itself on Windows
+        self.temp.mkdir(exist_ok=True)
+        patcher = mock.patch.dict(AGENT.os.environ, helpers.temp_env(self.base))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -254,7 +259,11 @@ class PerAgentBrowserCacheTests(unittest.TestCase):
         a = AGENT.browser_cache_dir(self.temp / "one" / "browser-profile")
         b = AGENT.browser_cache_dir(self.temp / "two" / "browser-profile")
         self.assertNotEqual(a, b)
-        self.assertEqual(a, AGENT.browser_cache_dir(str(self.temp / "ONE" / "browser-profile")))  # Windows: case
+        other_case = AGENT.browser_cache_dir(str(self.temp / "ONE" / "browser-profile"))
+        if helpers.WINDOWS:
+            self.assertEqual(a, other_case)  # Windows: case
+        else:
+            self.assertNotEqual(a, other_case)  # two folders there, so two caches
         for folder in (a, b):
             self.assertEqual(folder.parent, self.temp)
             self.assertRegex(folder.name, r"^ghost-agent-browser-cache-[0-9a-f]{12}$")
@@ -287,6 +296,7 @@ class PerAgentBrowserCacheTests(unittest.TestCase):
         first.close()
         self.assertFalse(cache.exists())
 
+    @unittest.skipUnless(helpers.WINDOWS, "only Windows refuses to delete a file that is open")
     def test_what_cannot_be_deleted_yet_keeps_its_lock_file(self):
         folder = self.temp / "ghost-agent-browser-cache-0123456789ab"
         lock = AGENT.FolderLock.take(folder)
@@ -336,7 +346,7 @@ class PerAgentBrowserCacheTests(unittest.TestCase):
 
     def test_forget_pc_finds_caches_that_earlier_runs_left(self):
         import builtins
-        self.enterContext(helpers.isolated_env(TEMP=self.temp, TMP=self.temp))
+        self.enterContext(helpers.isolated_env(**helpers.temp_env(self.base)))
 
         def make(name):
             folder = self.temp / name
@@ -373,6 +383,7 @@ class PerAgentBrowserCacheTests(unittest.TestCase):
         self.assertTrue(cache.exists())
 
 
+@unittest.skipUnless(helpers.WINDOWS, "the Visual C++ runtime is a Windows matter")
 class VcRuntimeTests(unittest.TestCase):
     """llama-server needs the Visual C++ runtime, which is not on the stick: missing DLLs get plain advice."""
 
@@ -383,7 +394,7 @@ class VcRuntimeTests(unittest.TestCase):
         patcher = mock.patch.dict(AGENT.os.environ, {"SystemRoot": str(self.windows)})
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.exe = self.folder / "bin" / "cpu" / "llama-server.exe"
+        self.exe = self.folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         self.exe.parent.mkdir(parents=True)
         self.exe.write_bytes(b"MZ")
 
@@ -730,6 +741,7 @@ class PlainOutputTests(unittest.TestCase):
         import os
         import subprocess
         from agent_support import AGENT_PY
+        helpers.require_bundled_browser()
         site = helpers.start_bench_server()
         self.addCleanup(site.stop)
         answer = {"name": "answer", "arguments": {"content": "Done."}}
@@ -740,11 +752,11 @@ class PlainOutputTests(unittest.TestCase):
         tasks.write_text(json.dumps([{"name": "plain", "task": "Say done.",
                                       "start_url": site.url("/search/index.html")}]), encoding="utf-8")
         override = {"external_server": fake.base, "settle_seconds": 0.1}
-        env = dict(os.environ, TEMP=str(d), TMP=str(d))
+        env = dict(os.environ, **helpers.temp_env(d))
         r = subprocess.run([str(helpers.PYTHON), "-I", str(AGENT_PY), "--headless-browser", "--data-dir", str(d),
                             "--tasks-file", str(tasks), "--results", str(d / "results.jsonl"),
                             "--settings-override", json.dumps(override)],
-                           capture_output=True, timeout=180, creationflags=helpers.CREATE_NO_WINDOW,
+                           capture_output=True, timeout=180, **helpers.NO_WINDOW,
                            cwd=str(helpers.REPO), env=env)  # bytes: text mode would turn a lone '\r' into '\n'
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out.decode("utf-8", "replace"))
@@ -883,7 +895,10 @@ class MissingBackendTests(unittest.TestCase):
         self.listed = []
         self.gpus = [{"name": DEVICE["name"], "compute_cap": 8.9, "driver": "621.01", "driver_major": 621}]
         for name, value in (("BIN", self.bin), ("list_devices", self.list_devices),
-                            ("nvidia_smi_gpus", lambda: self.gpus), ("nvidia_gpu_present", lambda: True)):
+                            ("nvidia_smi_gpus", lambda: self.gpus), ("nvidia_gpu_present", lambda: True),
+                            # Linux reads the card and its driver from this PC: a stand-in for those too.
+                            ("linux_pci_gpus", lambda: [dict(helpers.NVIDIA_PCI_CARD)]),
+                            ("linux_nvidia_mismatch", lambda: None)):
             patcher = patch_agent(name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -891,10 +906,10 @@ class MissingBackendTests(unittest.TestCase):
     def install(self, *names):
         for name in names:
             (self.bin / name).mkdir(parents=True, exist_ok=True)
-            (self.bin / name / "llama-server.exe").write_bytes(b"MZ")
+            (self.bin / name / AGENT.LLAMA_SERVER_EXE).write_bytes(b"MZ")
 
     def remove(self, name):
-        (self.bin / name / "llama-server.exe").unlink()
+        (self.bin / name / AGENT.LLAMA_SERVER_EXE).unlink()
 
     def list_devices(self, exe):
         self.listed.append(exe.parent.name)
@@ -934,7 +949,7 @@ class MissingBackendTests(unittest.TestCase):
         backend, device, out = self.pick()
         self.assertEqual((backend, device), ("vulkan", None))
         server = AGENT.LlamaServer(settings())
-        with patch_agent("pick_backend", return_value=("vulkan", self.bin / "vulkan" / "llama-server.exe", None)), \
+        with patch_agent("pick_backend", return_value=("vulkan", self.bin / "vulkan" / AGENT.LLAMA_SERVER_EXE, None)), \
                 patch_agent("vc_runtime_missing", return_value=[]), quiet() as out:
             server._choose_backend()
         self.assertIn("Running on the CPU only", out.getvalue())
@@ -967,7 +982,7 @@ class MissingBackendTests(unittest.TestCase):
             self.remove(name)
         with self.assertRaises(SystemExit) as cm:
             self.pick()
-        self.assertIn("Run Build GhostAgent.cmd again", str(cm.exception))
+        self.assertIn(f"Run {helpers.BUILD_SCRIPT} again", str(cm.exception))
 
 
 if __name__ == "__main__":

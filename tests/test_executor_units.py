@@ -229,7 +229,10 @@ class DownloadNameTests(unittest.TestCase):
 
     def test_the_folder_is_on_this_pc(self):
         home = helpers.temp_dir(self)
-        with patch_agent("DOWNLOADS", None), mock.patch.dict(os.environ, {"USERPROFILE": str(home)}):
+        env = {"USERPROFILE": str(home)}
+        if not helpers.WINDOWS:
+            env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+        with patch_agent("DOWNLOADS", None), mock.patch.dict(os.environ, env):
             self.assertEqual(AGENT.download_folder(), Path(home) / "Downloads" / "GhostAgent")
         with patch_agent("DOWNLOADS", home / "d"):
             self.assertEqual(AGENT.download_folder(), home / "d")
@@ -238,6 +241,17 @@ class DownloadNameTests(unittest.TestCase):
         folder = helpers.temp_dir(self)
         f = folder / "x.bin"
         f.write_bytes(b"x")
+        if not helpers.WINDOWS:
+            # No Zone.Identifier stream there: the file loses its run permission, and the address
+            # goes into an extended attribute where the drive keeps them.
+            f.chmod(0o755)
+            marked = AGENT.mark_of_the_web(f, "https://example.test/x.bin?token=1")
+            self.assertEqual(f.stat().st_mode & 0o111, 0)
+            self.assertEqual([p.name for p in folder.iterdir()], ["x.bin"])  # no stray file beside it
+            if not marked:
+                self.skipTest("the temporary folder keeps no extended attributes")
+            self.assertEqual(os.getxattr(f, "user.xdg.origin.url"), b"https://example.test/x.bin?token=1")
+            return
         if not AGENT.mark_of_the_web(f, "https://example.test/x.bin?token=1"):
             self.skipTest("the temporary folder is not on NTFS")
         zone = Path(str(f) + ":Zone.Identifier").read_text(encoding="ascii")

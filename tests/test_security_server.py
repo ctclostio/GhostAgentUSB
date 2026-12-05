@@ -24,6 +24,7 @@ REAL_POPEN = subprocess.Popen  # the tests below replace subprocess.Popen while 
 class Proc:
     """Popen's stand-in when nothing should really start."""
     _handle = 0
+    pid = 4
 
     def poll(self):
         return None
@@ -33,7 +34,7 @@ class ServerStartTests(unittest.TestCase):
     def start_server(self, test_settings, popen=None, environ=None):
         """LlamaServer.start (CPU, no GPU probe, no model files): returns (args, Popen keywords, server, output)."""
         folder = scratch_paths(self)
-        exe = folder / "bin" / "cpu" / "llama-server.exe"
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
         exe.parent.mkdir(parents=True, exist_ok=True)
         launched = []
 
@@ -99,11 +100,12 @@ class ServerStartTests(unittest.TestCase):
 
     def test_the_log_line_hides_keys_and_the_home_folder(self):
         home = str(Path.home())
-        line = AGENT.loggable_command(["x.exe", "--api-key", "secret1", "--api-key=secret2", "-m", home + "\\m.gguf"])
+        model = home + "\\m.gguf" if helpers.WINDOWS else home + "/m.gguf"
+        line = AGENT.loggable_command(["x.exe", "--api-key", "secret1", "--api-key=secret2", "-m", model])
         self.assertNotIn("secret1", line)
         self.assertNotIn("secret2", line)
         self.assertNotIn(home, line)
-        self.assertIn("%USERPROFILE%\\m.gguf", line)
+        self.assertIn("%USERPROFILE%\\m.gguf" if helpers.WINDOWS else "~/m.gguf", line)
 
     def test_server_environment(self):
         with mock.patch.dict(os.environ, {"LLAMA_ARG_MODEL": "x", "AIP_MODE": "1", "KEEP_ME": "1"}):
@@ -117,12 +119,14 @@ class ServerStartTests(unittest.TestCase):
             home = str(Path.home())
             server = AGENT.LlamaServer(settings())
             server.log_path = helpers.temp_dir(self) / "server.log"
-            server.log_path.write_text(f"llama_model_loader: loaded from {home}\\AppData\\Local\\GhostAgent\\models\\m.gguf\n",
-                                       encoding="utf-8")
+            model = (f"{home}\\AppData\\Local\\GhostAgent\\models\\m.gguf" if helpers.WINDOWS
+                     else f"{home}/.local/share/GhostAgent/models/m.gguf")
+            server.log_path.write_text(f"llama_model_loader: loaded from {model}\n", encoding="utf-8")
             server.stop()
             text = server.log_path.read_text(encoding="utf-8")
         self.assertNotIn(home, text)
-        self.assertIn("from %USERPROFILE%\\AppData\\Local\\GhostAgent", text)
+        self.assertIn("from %USERPROFILE%\\AppData\\Local\\GhostAgent" if helpers.WINDOWS
+                      else "from ~/.local/share/GhostAgent", text)
 
     def test_the_server_tail_skips_expected_noise(self):
         server = AGENT.LlamaServer(settings())
@@ -137,7 +141,7 @@ class ServerStartTests(unittest.TestCase):
         def popen(args, **kw):
             cmd = [str(helpers.PYTHON), "-I", str(helpers.BENCH / "fake_llama.py")] + [str(a) for a in args[1:]]
             proc = REAL_POPEN(cmd, stdout=kw["stdout"], stderr=kw["stderr"], env=kw["env"],
-                              creationflags=kw["creationflags"])
+                              **helpers.spawn_kwargs(kw))
             self.addCleanup(proc.wait, 10)
             self.addCleanup(proc.kill)
             return proc
@@ -187,7 +191,7 @@ class ExternalServerTests(unittest.TestCase):
                     "settle_seconds": 0.1}
         r = run_cli(["--headless-browser", "--data-dir", d, "--task", "Say something.", "--results", d / "r.jsonl",
                      "--settings-override", json.dumps(override)], timeout=120,
-                    env=dict(os.environ, TEMP=str(d), TMP=str(d)))
+                    env=dict(os.environ, **helpers.temp_env(d)))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(read_jsonl(d / "r.jsonl")[0]["answer"], "keyed answer")
         self.assertNotIn("cli-key", r.stdout + r.stderr)
@@ -201,7 +205,10 @@ class PlaywrightEnvironmentTests(unittest.TestCase):
             AGENT._scrub_playwright_environment()
             for name in ("NODE_OPTIONS", "PWDEBUG", "playwright_driver_x", "PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS"):
                 self.assertNotIn(name, os.environ)
-            self.assertEqual(os.environ["PLAYWRIGHT_BROWSERS_PATH"], str(AGENT.ROOT / "browsers"))
+            # The folder on the drive: GhostAgent\browsers, and off Windows GhostAgent/linux/browsers
+            # (before the Linux build has run, the folder the tests gave the agent in its place).
+            drive = AGENT.ROOT / "browsers" if helpers.WINDOWS else helpers.BROWSERS
+            self.assertEqual(os.environ["PLAYWRIGHT_BROWSERS_PATH"], str(drive))
             self.assertEqual(os.environ["KEEP_ME"], "1")
 
     def test_the_browsers_folder_is_always_the_one_on_the_drive(self):
@@ -210,21 +217,24 @@ class PlaywrightEnvironmentTests(unittest.TestCase):
         r = helpers.run_python(["-B", "-c", code, helpers.AGENT_DIR],  # -B: no __pycache__ next to the agent
                                env=dict(os.environ, PLAYWRIGHT_BROWSERS_PATH="C:\\elsewhere"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(Path(r.stdout.strip()), helpers.REPO / "GhostAgent" / "browsers")
+        self.assertEqual(Path(r.stdout.strip()), helpers.BUNDLED_BROWSERS)  # GhostAgent\browsers on Windows
 
 
-CPU_SERVER = helpers.REPO / "GhostAgent" / "bin" / "cpu" / "llama-server.exe"
+CPU_SERVER = helpers.PLATFORM_DIR / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
 
 
 def cpu_only_build():
     """True when bin\\cpu holds a llama-server without any GPU backend (so starting it cannot touch a GPU)."""
     if not CPU_SERVER.is_file():
         return False
-    return not any(p.name.lower().startswith(("ggml-cuda", "ggml-vulkan", "ggml-hip", "ggml-sycl", "ggml-opencl"))
+    lib = "" if helpers.WINDOWS else "lib"  # ggml-cuda.dll there, libggml-cuda.so elsewhere
+    return not any(p.name.lower().startswith(tuple(lib + name for name in ("ggml-cuda", "ggml-vulkan", "ggml-hip",
+                                                                            "ggml-sycl", "ggml-opencl")))
                    for p in CPU_SERVER.parent.iterdir())
 
 
-@unittest.skipUnless(cpu_only_build(), "needs the CPU build of llama-server in GhostAgent\\bin\\cpu")
+@unittest.skipUnless(cpu_only_build(), "needs the CPU build of llama-server in GhostAgent\\bin\\cpu" if helpers.WINDOWS
+                     else "needs the CPU build of llama-server in GhostAgent/linux/bin/cpu")
 class RealServerTests(unittest.TestCase):
     """llama-server itself honours the lock-down. Started in router mode with an empty models folder and
     no automatic loading: it serves its HTTP endpoints but loads no model."""
@@ -244,7 +254,7 @@ class RealServerTests(unittest.TestCase):
                                      "--models-dir", str(d / "models"), "--no-models-autoload",
                                      "--cors-origins", "localhost", "--no-slots", "--no-webui"],
                                     stdout=log, stderr=subprocess.STDOUT, env=env, cwd=str(CPU_SERVER.parent),
-                                    creationflags=helpers.CREATE_NO_WINDOW)
+                                    **helpers.NO_WINDOW)
         try:
             base = f"http://127.0.0.1:{port}"
             self.assertTrue(helpers.wait_until(lambda: AGENT.server_healthy(base), timeout=30), log_path.read_text())

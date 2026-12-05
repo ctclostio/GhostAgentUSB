@@ -3,6 +3,7 @@ log under a Ctrl+C, a settings file in the new layout that must not be converted
 replies from the model server, and unattended runs that must never wait for a key press."""
 
 import builtins
+import os
 import json
 import shutil
 import threading
@@ -142,11 +143,23 @@ class UnattendedNeverWaitsTests(unittest.TestCase):
 
     def test_a_mistyped_option_in_an_interactive_start_still_waits(self):
         asked = []
-        with quiet(), patch_agent("HEADLESS", False), \
+        # Off Windows the terminal stays open by itself; only a window the launcher opened for this
+        # run (GHOSTAGENT_PAUSE=1) waits for Enter.
+        env = {} if helpers.WINDOWS else {"GHOSTAGENT_PAUSE": "1"}
+        with quiet(), patch_agent("HEADLESS", False), mock.patch.dict(os.environ, env), \
                 mock.patch.object(builtins, "input", lambda prompt="": asked.append(prompt) or ""):
             code = AGENT.run_main(["--browsr", "bundled"])
         self.assertEqual(code, 2)
         self.assertEqual(len(asked), 1)
+
+    @unittest.skipIf(helpers.WINDOWS, "on Windows the console window always waits for Enter")
+    def test_a_terminal_that_stays_open_does_not_wait(self):
+        asked = []
+        with quiet(), patch_agent("HEADLESS", False), \
+                mock.patch.object(builtins, "input", lambda prompt="": asked.append(prompt) or ""):
+            code = AGENT.run_main(["--browsr", "bundled"])
+        self.assertEqual(code, 2)
+        self.assertEqual(asked, [])
 
 
 if __name__ == "__main__":

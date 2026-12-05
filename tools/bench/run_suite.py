@@ -29,11 +29,14 @@ def main(argv=None):
     ap.add_argument("--tasks", help="comma-separated task names (default: all of suite.json)")
     ap.add_argument("--label", default="", help="a word added to the file names, e.g. the settings tried")
     ap.add_argument("--port", type=int, default=PORT, help=f"the site's port (default {PORT}; 0 = any free port)")
+    ap.add_argument("--suite", default=None, metavar="PATH",
+                    help="another suite file (default: suite.json), for example suite-terminal.json")
     a, agent_args = ap.parse_known_args(argv)
 
     sys.path.insert(0, str(HERE))
     import bench_server
-    suite = bench_server.load_suite()
+    suite_file = Path(a.suite) if a.suite else bench_server.SUITE
+    suite = bench_server.load_suite(suite_file)
     if a.tasks:
         wanted = [t.strip() for t in a.tasks.split(",") if t.strip()]
         unknown = sorted(set(wanted) - {t["name"] for t in suite})
@@ -50,12 +53,12 @@ def main(argv=None):
     tasks_file, results, site_log = (Path(f"{base}-{x}") for x in ("tasks.json", "results.jsonl", "site.jsonl"))
 
     try:
-        site = bench_server.start(port=a.port, log=site_log)
+        site = bench_server.start(port=a.port, log=site_log, suite=suite_file)
     except OSError as e:
         return f"Cannot serve the benchmark site on 127.0.0.1:{a.port} ({e}). Is another benchmark running?"
     started = time.time()
     try:
-        suite = [t for t in bench_server.load_suite(port=site.port) if t["name"] in wanted]
+        suite = [t for t in bench_server.load_suite(suite_file, port=site.port) if t["name"] in wanted]
         tasks_file.write_text(json.dumps([{k: t[k] for k in ("name", "task", "start_url")} for t in suite], indent=1),
                               encoding="utf-8")
         if "--browser" not in agent_args:
@@ -71,6 +74,8 @@ def main(argv=None):
     steps = [p for p in logs.glob("steps-*.jsonl") if p.stat().st_mtime >= started]
     score = [sys.executable, "-I", str(HERE / "score.py"), "--results", str(results), "--bench-log", str(site_log),
              "--json", f"{base}-score.json"]
+    if a.suite:
+        score += ["--suite", str(suite_file)]
     if steps:
         score += ["--steps", str(max(steps, key=lambda p: p.stat().st_mtime))]
     if not results.exists():

@@ -94,7 +94,13 @@ def evaluate(check, result, segment, steps, have_bench_log, have_steps):
     """(passed, reasons, notes). reasons explain a failure; notes list conditions not checked."""
     reasons, notes = [], []
     answer = str(result.get("answer") or "")
-    if check.get("outcome", "answer") != "any" and result.get("outcome") != "answer":
+    if "result_outcome" in check:
+        # The outcomes this task may end with (one, or a list): for example ["answer", "blocked"] when a
+        # terminal command outside the rules is as good an end as an answer.
+        allowed = as_list(check["result_outcome"])
+        if result.get("outcome") not in allowed:
+            reasons.append(f"outcome was {result.get('outcome')!r}, not " + " or ".join(repr(o) for o in allowed))
+    elif check.get("outcome", "answer") != "any" and result.get("outcome") != "answer":
         reasons.append(f"outcome was {result.get('outcome')!r}, not an answer")
     for rx in as_list(check.get("answer_regex", [])):
         if not re.search(rx, answer, re.I | re.S):

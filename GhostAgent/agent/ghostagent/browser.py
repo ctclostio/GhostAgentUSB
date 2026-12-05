@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import tempfile
 import time
@@ -23,6 +24,7 @@ from .guards import (ERROR_SCHEMES, HEADLESS_UNSAFE_DEFAULT_SWITCHES, INTERNAL_S
                      RISKY_REFUSAL, ToolRefused, UNSAFE_DEFAULT_SWITCHES, host_is_local, host_listed, normalise_host,
                      playwright_feature_switches, risky_words, untrusted, url_scheme, vet_url)
 from .keys import BadKeys, PASTE_REFUSAL, activates, is_paste, parse_keys, types_text
+from .linuxsys import IS_LINUX, linux_shared_drive
 from .modelclient import StepCancelled, ctrl_c_stops_task
 from .pagehelpers import (BUSY_RESULT, PageBusy, READER_JS_SECONDS, STALL_ALERT, StallDetector, action_signature,
                           mark_of_the_web, observation_footer, observation_header, page_js, page_title, reader_slice,
@@ -30,7 +32,7 @@ from .pagehelpers import (BUSY_RESULT, PageBusy, READER_JS_SECONDS, STALL_ALERT,
 from .pagejs import (FIELD_VALUE_JS, FOCUSED_FIELD_JS, FOCUSED_FRAME_JS, FOCUSED_LABEL_JS, FOCUSED_SECRET_JS, LABEL_JS,
                      METRICS_JS, OVERLAY_JS, QUIET_JS, READER_JS, SCROLL_PROBE_JS, SECRET_AT_JS, SELECT_JS,
                      SELECT_OPTIONS_JS, SIGNATURE_JS)
-from .paths import ROOT, download_folder, hide_home, log_only, pc_data_dir, screenshots_dir
+from .paths import download_folder, hide_home, log_only, pc_data_dir, screenshots_dir
 from .questions import _keyboard, ask_console, ask_yes_no
 from .runstate import STOP
 from .screenshot import BIG_SCREENSHOT_PIXELS, MIN_IMAGE_TILES, snap_viewport_size
@@ -60,12 +62,27 @@ def _scrub_playwright_environment():
         name = key.upper()
         if name in ("NODE_OPTIONS", "PWDEBUG") or (name.startswith("PLAYWRIGHT_") and name != "PLAYWRIGHT_BROWSERS_PATH"):
             os.environ.pop(key, None)
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(ROOT / "browsers")
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(paths.BROWSERS)
 
 
 def _detach_playwright_driver_from_console():
     """Ctrl+C in the console goes to every process attached to it. Start Playwright's driver (and
-    so the browser) without a console, so Ctrl+C only stops the current task."""
+    so the browser) without a console, so Ctrl+C only stops the current task. Off Windows Ctrl+C
+    goes to the terminal's foreground process group: the driver gets a session of its own. It still
+    ends with the agent, because it stops when the pipe from the agent closes."""
+    if os.name == "posix":
+        import asyncio
+        unpatched = asyncio.create_subprocess_exec
+        if getattr(unpatched, "_ghost_patched", False):
+            return
+
+        async def create_subprocess_in_new_session(*args, **kwargs):
+            kwargs["start_new_session"] = True
+            return await unpatched(*args, **kwargs)
+
+        create_subprocess_in_new_session._ghost_patched = True
+        asyncio.create_subprocess_exec = create_subprocess_in_new_session
+        return
     if os.name != "nt":
         return
     import asyncio
@@ -79,6 +96,63 @@ def _detach_playwright_driver_from_console():
 
     create_subprocess_exec._ghost_patched = True
     asyncio.create_subprocess_exec = create_subprocess_exec
+
+
+# Linux: (Playwright channel, name, what follows the profile folder's name, the program Playwright starts).
+LINUX_INSTALLED_BROWSERS = (("msedge", "Microsoft Edge", "-edge", "/opt/microsoft/msedge/msedge"),
+                            ("chrome", "Google Chrome", "-chrome", "/opt/google/chrome/chrome"))
+LINUX_ROOT_REFUSAL = ("GhostAgent was started as the root user. The browser's security sandbox cannot run for root, "
+                      "and GhostAgent does not start a browser without it. Start GhostAgent as a normal user. (To run "
+                      "without the sandbox anyway, set allow_unsandboxed_browser to true in settings.json: a web page "
+                      "that breaks the browser could then reach this PC.)")
+LINUX_NO_DISPLAY = ("No display: the browser needs a desktop to open its window on, and neither DISPLAY nor "
+                    "WAYLAND_DISPLAY is set (a text console, or a login from another computer). Start GhostAgent from "
+                    "a terminal window on the desktop.")
+
+
+# Linux: a default switch of Playwright's that makes Chromium encrypt cookies and saved passwords with
+# a key that is the same on every computer, so a profile on a lost drive would hand its sign-ins to
+# whoever opens it on any Linux PC. Without the switch Chromium keeps the key in the desktop's
+# keyring (KWallet, GNOME Keyring), as an installed Chrome does: the sign-ins then only work for the
+# account they were made in, as on Windows. Where there is no keyring Chromium falls back to the
+# fixed key by itself.
+LINUX_FIXED_KEY_SWITCH = "--password-store=basic"
+BUTTON_REFUSAL = ('click_web has a "left" and a "right" button only. (The middle button pastes on Linux, and '
+                  + PASTE_REFUSAL[0].lower() + PASTE_REFUSAL[1:] + ")")
+# What Chromium on Linux keeps in a profile folder while it runs with it: links that name the computer
+# and the process (SingletonLock), and where that process listens.
+LINUX_PROFILE_LOCK_FILES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
+
+
+def linux_clear_foreign_profile_lock(profile):
+    """Linux, before a browser is started with a profile of the agent's own: a browser that was not
+    closed (the drive pulled out, the power gone, the agent killed) leaves its lock in the profile.
+    One left on this computer Chromium clears itself. One left on another computer it takes as a
+    browser running there, and it does not start (or asks in a window of its own), so a drive
+    could not be used on the next PC. That computer cannot have this disk any more, so the lock is
+    removed here. Only on a network share can the other browser still be running: then nothing is
+    removed and the start ends with what to do."""
+    if not profile:
+        return
+    profile = Path(profile)
+    try:
+        host, _, pid = os.readlink(profile / "SingletonLock").rpartition("-")
+    except OSError:
+        return  # no lock, or not a link
+    if not host or not pid.isdigit() or host == socket.gethostname():
+        return
+    if linux_shared_drive(profile) is not False:
+        raise SystemExit(f"The browser profile {hide_home(str(profile))} is marked as in use on another computer "
+                         f"({one_line(clean(host), 80)}), and it is on a network drive, so a browser there may still "
+                         "have it open. If none does, delete the file SingletonLock in that folder and start "
+                         "GhostAgent again.")
+    for name in LINUX_PROFILE_LOCK_FILES:
+        try:
+            os.unlink(profile / name)
+        except OSError:
+            pass
+    info(f"The browser was not closed on the computer this profile was last used on ({one_line(clean(host), 80)}); "
+         "the lock it left is removed.")
 
 
 class Browser:
@@ -137,6 +211,9 @@ class Browser:
         self._downloads = {}
         self._download_session = None  # chrome / user_edge: the CDP session that reports downloads
         self._cdp_downloads = {}       # chrome / user_edge: download id -> file name
+        # chrome / user_edge: a download whose start is still being looked at -> how it ended meanwhile
+        # (None while it has not ended). See _on_cdp_download_begin.
+        self._cdp_early = {}
         # settle_mode adaptive: per tab, the main-frame navigations under way and the requests in flight.
         self._net = {}
         # For the step trace: the last screenshot and page address, and how long the last action
@@ -213,7 +290,9 @@ class Browser:
         except Exception as e:
             # An organization rule or Defender can block the browser control's program (node.exe) or
             # one of its DLLs: said plainly instead of with a traceback.
-            msg = blocked_message(e, "the browser control that comes with GhostAgent (Playwright, in GhostAgent\\python)")
+            msg = blocked_message(e, "the browser control that comes with GhostAgent (Playwright, in GhostAgent\\python)"
+                                  if os.name == "nt" else
+                                  "the browser control that comes with GhostAgent (Playwright, in GhostAgent/linux/python)")
             if msg:
                 raise SystemExit(msg) from None
             raise
@@ -327,12 +406,20 @@ class Browser:
         return False
 
     def _on_cdp_download_begin(self, params):
+        # Finding out whose tab this is asks the browser, and while the answer is awaited the browser's
+        # next events are handled: a small file is complete by then, before its name is known here.
+        # Its end is kept until the start has been dealt with, and told right after it.
+        self._cdp_early[params.get("guid")] = None
         if not self._agent_frame(params.get("frameId")):
+            self._cdp_early.pop(params.get("guid"), None)
             return
         name = safe_download_name(params.get("suggestedFilename") or "download")
         self._cdp_downloads[params.get("guid")] = name
         self.events.append(f"A download started: {name}. {self.user_browser_name} saves it as it saves your downloads; "
                            "GhostAgent never opens downloaded files.")
+        ended = self._cdp_early.pop(params.get("guid"), None)
+        if ended:
+            self._on_cdp_download_progress({"guid": params.get("guid"), "state": ended})
 
     def _on_cdp_download_progress(self, params):
         state = params.get("state")
@@ -340,6 +427,8 @@ class Browser:
             return
         name = self._cdp_downloads.pop(params.get("guid"), None)
         if name is None:
+            if params.get("guid") in self._cdp_early:
+                self._cdp_early[params.get("guid")] = state  # its start is still being looked at
             return
         self.events.append(f"The download of {name} finished." if state == "completed" else
                            f"The download of {name} was cancelled.")
@@ -361,6 +450,11 @@ class Browser:
     def _wait_for_user_browser(self):
         t, exe = self.target, self._exe or self.target.find()
         if not t.running():
+            if IS_LINUX and os.geteuid() == 0:
+                # Chrome and Edge refuse to start for root (their sandbox cannot run), so there would
+                # be nothing to wait for.
+                warn(f"{t.long_name} does not start for the root user, so the agent cannot open it.")
+                raise UseBundled()
             info(f"starting {t.long_name} ...")
             t.start(exe)
             for _ in range(40):
@@ -378,7 +472,10 @@ class Browser:
             while True:
                 if STOP.is_set():
                     raise StepCancelled()
-                if keyboard is not None and self._pressed_b(keyboard):
+                # A Linux terminal hands keys over one by one only in raw mode (msvcrt has no raw()).
+                with getattr(keyboard, "raw", contextlib.nullcontext)():
+                    pressed_b = keyboard is not None and self._pressed_b(keyboard)
+                if pressed_b:
                     raise UseBundled()
                 endpoint = t.endpoint() if t.running() else None
                 if endpoint and endpoint != tried:
@@ -645,10 +742,23 @@ class Browser:
         """launch_persistent_context with Chrome's sandbox on, so a page that breaks the browser is
         still shut in. Playwright turns the sandbox off unless asked. When the sandboxed start fails,
         it is retried without the sandbox only if allow_unsandboxed_browser is true; otherwise the
-        error goes to the caller."""
+        error goes to the caller. On Linux two starts that cannot work are refused in plain words
+        first: the sandbox as root, and a window without a screen."""
         kw = dict(opts, chromium_sandbox=True)
         if channel:
             kw["channel"] = channel
+        if IS_LINUX:
+            if os.geteuid() == 0 and not self.s.get("allow_unsandboxed_browser"):
+                raise SystemExit(LINUX_ROOT_REFUSAL)
+            if not kw.get("headless") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                raise SystemExit(LINUX_NO_DISPLAY)
+            crashes = self._linux_crash_folder()
+            if crashes is not None and kw.get("channel") in (None, "chromium"):
+                kw["env"] = dict(os.environ, BREAKPAD_DUMP_LOCATION=str(crashes))
+            linux_clear_foreign_profile_lock(kw.get("user_data_dir"))
+            if not kw.get("headless"):
+                # (the headless test browser has a throwaway profile, and tests stay out of the keyring)
+                kw["ignore_default_args"] = list(kw.get("ignore_default_args") or []) + [LINUX_FIXED_KEY_SWITCH]
         try:
             return self.pw.chromium.launch_persistent_context(**kw)
         except Exception as e:
@@ -660,6 +770,15 @@ class Browser:
                  "is true, so it starts without it: a web page that breaks the browser could then reach this PC.")
             kw["chromium_sandbox"] = False
             return self.pw.chromium.launch_persistent_context(**kw)
+
+    def _linux_crash_folder(self):
+        """Linux: where the drive's browser keeps its crash reports. Left alone it makes a folder for
+        them among this account's settings (~/.config/google-chrome-for-testing), whatever profile
+        it was given, and that folder would stay behind on every PC the drive visits. They go with
+        the browser's cache instead (with the throwaway profile for the headless browser), which is
+        removed when the browser closes. None before either exists."""
+        base = self._temp_profile if self.headless else self._cache_dir
+        return None if base is None else Path(base) / "crash-reports"
 
     def _launch_own(self, url=None):
         features = playwright_feature_switches()
@@ -676,6 +795,11 @@ class Browser:
                 args=[f"--disk-cache-dir={self._temp_profile / 'cache'}", "--disable-gpu", "--no-first-run",
                       "--no-default-browser-check", "--mute-audio"] + features))
         else:
+            if IS_LINUX:
+                moved = paths.take_profile_notice(self.s)
+                if moved:
+                    warn(moved)
+            paths.keep_private(paths.PROFILE)
             paths.PROFILE.mkdir(parents=True, exist_ok=True)
             # The cache sits in this PC's TEMP folder (fast, and off the stick), one folder per
             # profile, and is removed on close. What a window closed with its X button left goes
@@ -700,6 +824,10 @@ class Browser:
                 args=[f"--disk-cache-dir={self._cache_dir}", "--window-position=0,0", "--no-default-browser-check"]
                      + features,
             )
+            if IS_LINUX:
+                self._launch_own_linux(opts)
+                self._use_context(url)
+                return
             if self.mode != "edge":
                 try:
                     self.ctx = self._launch(opts)
@@ -718,6 +846,42 @@ class Browser:
                 except Exception as e:
                     raise SystemExit(f"Microsoft Edge did not start either ({first_line(e)}).") from None
         self._use_context(url)
+
+    def _launch_own_linux(self, opts):
+        """Linux: the browser on this drive and, when it does not start, an installed Microsoft Edge
+        or Google Chrome with a profile of the agent's own (their sandbox has a helper program that
+        works where the drive's browser is not allowed one). Browser "edge" starts Edge only."""
+        others = [b for b in LINUX_INSTALLED_BROWSERS if os.path.exists(b[3])]
+        if self.mode == "edge":
+            others = [b for b in others if b[0] == "msedge"]
+            if not others:
+                warn("Microsoft Edge is not installed on this computer (browser edge). Using the browser on this "
+                     "drive instead.")
+                self.mode = "bundled"
+        if self.mode != "edge":
+            try:
+                self.ctx = self._launch(opts)
+                return
+            except SystemExit:
+                raise
+            except Exception as e:
+                problem = (f"The browser on this drive did not start ({first_line(e)})", "If the reason is its "
+                           "security sandbox (some systems do not let a program from a drive like this one create "
+                           "user namespaces), allow_unsandboxed_browser = true runs it without the sandbox.")
+                if not others:
+                    raise SystemExit(f"{problem[0]}. {problem[1]}") from None
+                warn(f"{problem[0]}; trying {others[0][1]} instead. {problem[1]}")
+        for n, (channel, name, suffix, _program) in enumerate(others):
+            try:
+                self.ctx = self._launch(dict(opts, user_data_dir=str(paths.PROFILE) + suffix), channel=channel)
+                return
+            except SystemExit:
+                raise
+            except Exception as e:
+                either = "" if self.mode == "edge" else " either"
+                if n + 1 == len(others):
+                    raise SystemExit(f"{name} did not start{either} ({first_line(e)}).") from None
+                warn(f"{name} did not start{either} ({first_line(e)}); trying {others[n + 1][1]} instead.")
 
     def _use_context(self, url=None):
         """The agent's own browser has started (self.ctx): every tab in it is the agent's."""
@@ -739,6 +903,7 @@ class Browser:
         headless (tests only): no window, and the background update requests stay off as in the
         headless test browser."""
         profile = pc_data_dir() / "chrome-profile"
+        paths.keep_private(profile)
         profile.mkdir(parents=True, exist_ok=True)
         unsafe = HEADLESS_UNSAFE_DEFAULT_SWITCHES if headless else UNSAFE_DEFAULT_SWITCHES
         return dict(user_data_dir=str(profile), channel="chrome", headless=headless, no_viewport=True,
@@ -952,7 +1117,12 @@ class Browser:
         except Exception as e:
             self.events.append(f"The download of {name} could not be saved ({first_line(e)}).")
             return
-        if not mark_of_the_web(target, download.url):
+        if os.name != "nt":
+            # The file was made not runnable; the note of where it came from is an extra that not
+            # every drive can hold, and nothing on Linux depends on it.
+            if not mark_of_the_web(target, download.url):
+                log_only(f"{hide_home(str(target))} could not be marked with the address it was downloaded from")
+        elif not mark_of_the_web(target, download.url):
             warn(f"{hide_home(str(target))} could not be marked as downloaded from the internet (the drive may not "
                  "be NTFS), so Windows will not warn before it is opened.")
         self.events.append(f"Downloaded {target.name} ({size_text(size)}) to {hide_home(str(folder))}. GhostAgent never "
@@ -1347,6 +1517,7 @@ class Browser:
             if self.s["save_screenshots"]:
                 # On this PC, not the stick: they show signed-in pages. Kept 7 days (prune_screenshots).
                 shots = screenshots_dir()
+                paths.keep_private(shots)
                 shots.mkdir(parents=True, exist_ok=True)
                 (shots / f"{datetime.now():%Y%m%d-%H%M%S-%f}.png").write_bytes(png)
             if self.w * self.h > BIG_SCREENSHOT_PIXELS and not self._size_warned:
@@ -1708,6 +1879,11 @@ class Browser:
         note = ""
         if name == "click_web":
             px, py = self._xy(args)
+            if os.name != "nt" and (args.get("button") or "left") not in ("left", "right"):
+                # The tool has a left and a right button. Linux pastes with the middle one: whatever
+                # was last selected in any program on the desktop (the "primary selection") goes into
+                # the page, which is the paste that press_keys_web refuses.
+                raise ToolRefused(BUTTON_REFUSAL)
             left = (args.get("button") or "left") == "left"
             # A native <select> opens an OS popup that screenshots cannot capture (and that blocks
             # them), so hand the options to the model instead of opening it. When the page cannot be

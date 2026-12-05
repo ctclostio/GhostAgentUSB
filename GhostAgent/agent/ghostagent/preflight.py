@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from .console import warn
+from .linuxsys import IS_LINUX, linux_memory_status
 from .paths import ROOT
 from .settings import load_profiles
 
@@ -19,6 +20,9 @@ from .settings import load_profiles
 # values are the same). Unknown models: their size plus 1 GB.
 RAM_NEED_GB = {"fast": 22, "fast-q8": 40, "accurate": 19}
 RAM_HEADROOM_GB = 9  # Windows, the browser and everything else that is usually open
+
+# The script that downloads and repairs the program parts and the models, as messages name it.
+BUILD_SCRIPT_FILE = "Build GhostAgent.cmd" if os.name == "nt" else "build-ghostagent.sh"
 
 
 def pinned_files():
@@ -133,15 +137,18 @@ def check_model_files(settings):
             name, _ = active_profile(settings)
             how = ("Run Build GhostAgent.cmd to download it." if name == load_profiles()["default"] else
                    f'Run "Build GhostAgent.cmd" -Profile {name} to download it (model_profile is "{name}").')
+            if os.name != "nt":
+                how = (f"Run {BUILD_SCRIPT_FILE} to download it." if name == load_profiles()["default"] else
+                       f'Run {BUILD_SCRIPT_FILE} --profile {name} to download it (model_profile is "{name}").')
             raise SystemExit(f"Missing model file: {path}\n  {how}")
         want = (pins.get(path.name) or (None, None))[0]
         size = path.stat().st_size
         if want and size < want:
             raise SystemExit(f"The model file is incomplete ({gb(size)} of {gb(want)} GB): {path.name}. "
-                             "Run Build GhostAgent.cmd again.")
+                             f"Run {BUILD_SCRIPT_FILE} again.")
         if want and size != want:
             raise SystemExit(f"The model file {path.name} is not the expected one ({gb(size)} GB instead of "
-                             f"{gb(want)} GB). Run Build GhostAgent.cmd again.")
+                             f"{gb(want)} GB). Run {BUILD_SCRIPT_FILE} again.")
 
 
 class _MEMORYSTATUSEX(ctypes.Structure):
@@ -153,7 +160,10 @@ class _MEMORYSTATUSEX(ctypes.Structure):
 
 
 def memory_status():
-    """{'total', 'avail', 'commit_avail'} in bytes (GlobalMemoryStatusEx), or None."""
+    """{'total', 'avail', 'commit_avail'} in bytes (GlobalMemoryStatusEx; /proc/meminfo on Linux), or
+    None."""
+    if IS_LINUX:
+        return linux_memory_status()
     if os.name != "nt":
         return None
     m = _MEMORYSTATUSEX()

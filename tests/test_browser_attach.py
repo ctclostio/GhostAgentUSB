@@ -248,9 +248,53 @@ class UserBrowserTests(unittest.TestCase):
         self.assertEqual((b.mode, launched), ("bundled", ["about:blank"]))
         self.assertIn("Google Chrome is not installed", out.getvalue())
 
+    def test_a_download_that_ends_before_its_start_is_dealt_with_is_still_told(self):
+        # Finding out whose tab a download belongs to asks the browser; while that answer is awaited,
+        # the browser's next events are handled. For a small file that is its end already.
+        b = AGENT.Browser(settings(browser="chrome"))
+        begin ={"guid": "g1", "frameId": "f1", "suggestedFilename": "small.txt"}
+
+        def answer(mine, *meanwhile):
+            def agent_frame(frame_id):
+                for state in meanwhile:
+                    b._on_cdp_download_progress({"guid": "g1", "state": state})
+                return mine
+            return mock.patch.object(b, "_agent_frame", agent_frame)
+
+        with answer(True, "inProgress", "inProgress", "completed"):
+            b._on_cdp_download_begin(begin)
+        self.assertEqual(len(b.events), 2)
+        self.assertIn("A download started: small.txt.", b.events[0])
+        self.assertEqual(b.events[1], "The download of small.txt finished.")
+        self.assertEqual((b._cdp_downloads, b._cdp_early), ({}, {}))
+        # Cancelled meanwhile.
+        b.events.clear()
+        with answer(True, "canceled"):
+            b._on_cdp_download_begin(begin)
+        self.assertEqual(b.events[1:], ["The download of small.txt was cancelled."])
+        self.assertEqual((b._cdp_downloads, b._cdp_early), ({}, {}))
+        # The usual order: the end comes after the start, and is told once.
+        b.events.clear()
+        with answer(True, "inProgress"):
+            b._on_cdp_download_begin(begin)
+        self.assertEqual((len(b.events), b._cdp_downloads, b._cdp_early), (1, {"g1": "small.txt"}, {}))
+        b._on_cdp_download_progress({"guid": "g1", "state": "completed"})
+        b._on_cdp_download_progress({"guid": "g1", "state": "completed"})
+        self.assertEqual(b.events[1:], ["The download of small.txt finished."])
+        # A download in one of the user's own tabs is none of the model's business, early end or not.
+        b.events.clear()
+        with answer(False, "completed"):
+            b._on_cdp_download_begin(begin)
+        b._on_cdp_download_progress({"guid": "g1", "state": "completed"})
+        b._on_cdp_download_progress({"guid": "unknown", "state": "completed"})
+        self.assertEqual((b.events, b._cdp_downloads, b._cdp_early), ([], {}, {}))
+
 
 EDGE = AGENT.USER_BROWSERS["user_edge"].find()
 CHROME = AGENT.USER_BROWSERS["chrome"].find()
+# For "chrome-agent" Playwright starts Google Chrome itself, which off Windows it looks for in
+# /opt/google/chrome: a Chromium that counts as the user's Chrome there is not enough.
+AGENT_CHROME = CHROME if helpers.WINDOWS else CHROME and os.path.exists("/opt/google/chrome/chrome")
 
 
 class RealBrowserTests(unittest.TestCase):
@@ -260,11 +304,13 @@ class RealBrowserTests(unittest.TestCase):
         scratch_paths(self)
         reset_stop(self)
         self.local = helpers.temp_dir(self)
-        patcher = mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.local)})
+        patcher = mock.patch.dict(os.environ, helpers.pc_env(self.local))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.site = helpers.start_bench_server(self)
 
+    @unittest.skipUnless(helpers.WINDOWS, "starts and ends the installed Edge the Windows way; off Windows the "
+                         "attach runs against the bundled Chromium (test_executor_attached.py)")
     @unittest.skipUnless(EDGE, "Microsoft Edge is not installed")
     def test_attach_to_a_running_edge(self):
         version = AGENT.UserBrowser.version(EDGE)
@@ -278,7 +324,7 @@ class RealBrowserTests(unittest.TestCase):
              "--disable-component-update", "--disable-sync", "--disable-default-apps", "--disable-extensions",
              "--no-pings", "about:blank"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=helpers.CREATE_NO_WINDOW)
+            **helpers.NO_WINDOW)
 
         class ThrowawayEdge(AGENT.UserBrowser):
             def start(self, exe):
@@ -306,7 +352,7 @@ class RealBrowserTests(unittest.TestCase):
                             "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { "
                             f"$_.CommandLine -like '*{profile}*' }} | ForEach-Object {{ Stop-Process -Id "
                             "$_.ProcessId -Force }"], capture_output=True, timeout=60,
-                           creationflags=helpers.CREATE_NO_WINDOW)
+                           **helpers.NO_WINDOW)
             edge.wait(20)
 
         self.addCleanup(b.close)
@@ -329,8 +375,9 @@ class RealBrowserTests(unittest.TestCase):
         with self.assertRaises(AGENT.BrowserGone):
             b._live_page()
 
-    @unittest.skipUnless(CHROME, "Google Chrome is not installed")
+    @unittest.skipUnless(AGENT_CHROME, "Google Chrome is not installed")
     def test_chrome_with_the_agents_own_profile(self):
+        helpers.require_sandbox()
         b = AGENT.Browser(settings(browser="chrome-agent"))
         self.addCleanup(b.close)
         from playwright.sync_api import sync_playwright

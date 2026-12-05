@@ -1,16 +1,19 @@
 """The user's own Google Chrome or Microsoft Edge (attached to over remote debugging), and the
-Windows clipboard."""
+clipboard."""
 
 import ctypes
 import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
 
+from .linuxsys import IS_LINUX, linux_clipboard_get, linux_clipboard_set
 from .llamaserver import port_is_free
-from .winproc import CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW
+from .winproc import CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, spawn_flags
 
 
 # --------------------------------------------------------------------------------------------
@@ -26,6 +29,20 @@ CHROME_USER_DATA_OVERRIDE = os.environ.get("GHOST_CHROME_USER_DATA")
 CHROME_USER_DATA = Path(CHROME_USER_DATA_OVERRIDE or Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data")
 EDGE_USER_DATA_OVERRIDE = os.environ.get("GHOST_EDGE_USER_DATA")
 EDGE_USER_DATA = Path(EDGE_USER_DATA_OVERRIDE or Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "User Data")
+
+
+def browser_config_home():
+    """Off Windows: the folder the browsers keep their profiles under (~/.config unless XDG_CONFIG_HOME
+    names another; a relative value there counts as not set)."""
+    xdg = os.environ.get("XDG_CONFIG_HOME") or ""
+    return Path(xdg) if os.path.isabs(xdg) else Path.home() / ".config"
+
+
+if os.name != "nt":
+    # Chrome itself reads CHROME_USER_DATA_DIR, so the agent looks where Chrome will write.
+    CHROME_USER_DATA = Path(CHROME_USER_DATA_OVERRIDE or os.environ.get("CHROME_USER_DATA_DIR")
+                            or browser_config_home() / "google-chrome")
+    EDGE_USER_DATA = Path(EDGE_USER_DATA_OVERRIDE or browser_config_home() / "microsoft-edge")
 INSPECT_URL = "chrome://inspect/#remote-debugging"
 # The first version whose inspect page has the "Allow remote debugging for this browser instance"
 # switch: older ones cannot be attached to at all, so the agent does not wait for them.
@@ -47,7 +64,8 @@ class UserBrowser:
     """An installed browser the agent attaches to, with the user's own profile: Google Chrome
     (browser "chrome") or Microsoft Edge (browser "user_edge")."""
 
-    def __init__(self, name, long_name, folder, exe_name, policy_key, user_data, override, inspect_url):
+    def __init__(self, name, long_name, folder, exe_name, policy_key, user_data, override, inspect_url,
+                 programs=(), policy_folders=()):
         self.name = name                # in messages: "Chrome"
         self.long_name = long_name      # "Google Chrome"
         self.folder = folder            # ("Google", "Chrome"): under Program Files or LOCALAPPDATA
@@ -56,10 +74,17 @@ class UserBrowser:
         self.user_data = Path(user_data)
         self.override = override
         self.inspect_url = inspect_url
+        # Off Windows: the program's names (looked up on PATH) or full paths, the first one found
+        # counts; and the folders an administrator's policy files are in.
+        self.programs = tuple(programs)
+        self.policy_folders = tuple(policy_folders)
+        self._own_user_data = self.user_data
 
     def find(self):
         """The browser's program file, or None when it is not installed."""
         candidates = []
+        if os.name != "nt":
+            return self._find_installed()
         if os.name == "nt":
             import winreg
             for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
@@ -76,10 +101,37 @@ class UserBrowser:
                 return Path(cand.strip('"'))
         return None
 
+    def _find_installed(self):
+        """Off Windows: the first of self.programs that is installed, or None. Chromium counts as
+        Chrome (it is the same browser without Google's parts) but keeps its profile elsewhere."""
+        for name in self.programs:
+            found = shutil.which(name)
+            if not found:
+                continue
+            found = Path(found)
+            if not self.override and not os.environ.get("CHROME_USER_DATA_DIR"):
+                self.user_data = self._own_user_data
+                if found.name.startswith("chromium"):
+                    snap = str(found).startswith("/snap/") or os.path.realpath(found) == "/usr/bin/snap"
+                    self.user_data = (Path.home() / "snap" / "chromium" / "common" / "chromium" if snap
+                                      else browser_config_home() / "chromium")
+            return found
+        return None
+
     @staticmethod
     def version(exe):
         """The installed version as a tuple of numbers, from the version folder next to the program,
-        or None. After an update that waits for a restart, the newer one."""
+        or None. After an update that waits for a restart, the newer one. Off Windows there is no
+        such folder: the program is asked (--version prints it without opening a window)."""
+        if os.name != "nt" and os.path.isfile(exe):
+            try:
+                run = subprocess.run([str(exe), "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, timeout=15)
+                found = re.search(r"(?<![\d.])\d+(\.\d+){3}(?![\d.])", run.stdout.decode("utf-8", "replace"))
+            except (OSError, subprocess.SubprocessError):
+                found = None
+            if found:
+                return tuple(int(x) for x in found.group(0).split("."))
         best = None
         try:
             for d in Path(exe).parent.iterdir():
@@ -93,6 +145,19 @@ class UserBrowser:
     def policy_blocks(self):
         """True if an administrator turned remote debugging off (policy RemoteDebuggingAllowed)."""
         if os.name != "nt":
+            # The managed policies are JSON files that only an administrator can write.
+            for folder in self.policy_folders:
+                try:
+                    files = sorted(Path(folder).glob("*.json"))
+                except OSError:
+                    continue
+                for file in files:
+                    try:
+                        policy = json.loads(file.read_text(encoding="utf-8-sig"))
+                    except (OSError, ValueError):
+                        continue
+                    if isinstance(policy, dict) and policy.get("RemoteDebuggingAllowed") in (False, 0):
+                        return True
             return False
         import winreg
         for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
@@ -105,7 +170,23 @@ class UserBrowser:
         return False
 
     def running(self):
-        """The browser keeps the "lockfile" in its profile folder open (unreadable) while it runs."""
+        """The browser keeps the "lockfile" in its profile folder open (unreadable) while it runs.
+        Off Windows its SingletonLock there is a link whose target names the computer and the
+        process: it runs when that process does (a crash leaves the link behind)."""
+        if os.name != "nt":
+            try:
+                host, _, pid = os.readlink(self.user_data / "SingletonLock").rpartition("-")
+            except OSError:
+                return False
+            if not pid.isdigit() or host != socket.gethostname():
+                return True  # held from another computer (a shared home folder): it cannot be checked
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                return False
+            except OSError:
+                pass  # another user's process: it runs
+            return True
         lock = self.user_data / "lockfile"
         if not lock.exists():
             return False
@@ -118,6 +199,12 @@ class UserBrowser:
     def start(self, exe):
         """Start the browser outside this process's job, so it stays open when the agent exits."""
         args = [str(exe)] + ([f"--user-data-dir={self.user_data}"] if self.override else [])
+        if os.name != "nt":
+            # A session of its own: Ctrl+C in the agent's terminal does not reach it, and it stays
+            # open when the agent ends.
+            subprocess.Popen(args, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **spawn_flags(new_group=True, breakaway=True))
+            return
         try:
             subprocess.Popen(args, cwd=str(exe.parent), close_fds=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -153,10 +240,15 @@ class UserBrowser:
 
 USER_BROWSERS = {
     "chrome": UserBrowser("Chrome", "Google Chrome", ("Google", "Chrome"), "chrome.exe",
-                          "SOFTWARE\\Policies\\Google\\Chrome", CHROME_USER_DATA, CHROME_USER_DATA_OVERRIDE, INSPECT_URL),
+                          "SOFTWARE\\Policies\\Google\\Chrome", CHROME_USER_DATA, CHROME_USER_DATA_OVERRIDE, INSPECT_URL,
+                          programs=("google-chrome-stable", "google-chrome", "/opt/google/chrome/google-chrome",
+                                    "chromium", "chromium-browser"),
+                          policy_folders=("/etc/opt/chrome/policies/managed", "/etc/chromium/policies/managed")),
     "user_edge": UserBrowser("Edge", "Microsoft Edge", ("Microsoft", "Edge"), "msedge.exe",
                              "SOFTWARE\\Policies\\Microsoft\\Edge", EDGE_USER_DATA, EDGE_USER_DATA_OVERRIDE,
-                             "edge://inspect/#remote-debugging"),
+                             "edge://inspect/#remote-debugging",
+                             programs=("microsoft-edge-stable", "microsoft-edge", "/opt/microsoft/msedge/microsoft-edge"),
+                             policy_folders=("/etc/opt/edge/policies/managed",)),
 }
 
 
@@ -215,6 +307,8 @@ def _open_clipboard(u32):
 
 def get_clipboard_text():
     """The text on the clipboard, or None (no text on it, or it could not be read)."""
+    if IS_LINUX:
+        return linux_clipboard_get()  # None too when no clipboard program (wl-clipboard, xclip, xsel) is installed
     if os.name != "nt":
         return None
     try:
@@ -240,6 +334,8 @@ def get_clipboard_text():
 
 def set_clipboard_text(text):
     """Put text on the clipboard (any language). True when it worked."""
+    if IS_LINUX:
+        return linux_clipboard_set(text)
     if os.name != "nt":
         return False
     try:
@@ -272,6 +368,8 @@ def set_clipboard_text(text):
 def copy_to_clipboard(text):
     if set_clipboard_text(text):
         return True
+    if os.name != "nt":
+        return False  # clip is a Windows program
     try:
         subprocess.run(["clip"], input=text.encode("ascii"), timeout=5, creationflags=CREATE_NO_WINDOW)
         return True

@@ -51,7 +51,7 @@ class HeadlessRunTests(unittest.TestCase):
     def run_agent(self, tasks, override, extra=(), timeout=180):
         args = ["--headless-browser", "--data-dir", self.d, "--tasks-file", self.write_tasks(tasks),
                 "--results", self.d / "results.jsonl", "--settings-override", json.dumps(override)] + list(extra)
-        env = dict(os.environ, TEMP=str(self.temp), TMP=str(self.temp))
+        env = dict(os.environ, **helpers.temp_env(self.temp))
         t0 = time.monotonic()
         r = run_cli(args, timeout=timeout, env=env)
         return r, time.monotonic() - t0
@@ -132,6 +132,7 @@ class HeadlessRunTests(unittest.TestCase):
         self.assertEqual(list(user), ["_note"])
         # The headless browser used a throwaway profile, removed at the end, and not the stick's.
         self.assertFalse((self.d / "browser-profile").exists())
+        self.assertFalse((self.d / AGENT.PROFILE_NAME).exists())  # its name off Windows: browser-profile-linux
         self.assertEqual(list(self.temp.glob("ghost-agent-headless-*")), [])
         self.assertEqual(list(logs.glob("bench-server-*.jsonl")), [])  # the site was already running
 
@@ -143,10 +144,12 @@ class HeadlessRunTests(unittest.TestCase):
             {"tool_calls": [tool("click_web", element="Search button", x=self.button[0], y=self.button[1])]},
             {"tool_calls": [tool("answer", content="The article about the blue heron was written by Marta Okafor.")]},
         ]
+        helpers.require_bundled_browser()
         fake = helpers.start_fake_llama(self, script=script, validate="strict")
         override = {"external_server": fake.base, "settle_seconds": 0.2}
-        env = dict(os.environ, TEMP=str(self.temp), TMP=str(self.temp))
-        r = helpers.run_python([helpers.BENCH / "run_suite.py", "--port", "0", "--tasks", "search-submit",
+        env = dict(os.environ, **helpers.temp_env(self.temp))
+        # -B, here and below: no __pycache__ folder is left in tools\bench.
+        r = helpers.run_python(["-B", helpers.BENCH / "run_suite.py", "--port", "0", "--tasks", "search-submit",
                                 "--label", "t", "--headless-browser", "--data-dir", self.d,
                                 "--settings-override", json.dumps(override)], timeout=180, env=env)
         out = r.stdout + r.stderr
@@ -161,7 +164,7 @@ class HeadlessRunTests(unittest.TestCase):
         self.assertEqual(len(read_jsonl(next(logs.glob("bench-*-t-results.jsonl")))), 1)
 
     def test_run_suite_refuses_an_unknown_task(self):
-        r = helpers.run_python([helpers.BENCH / "run_suite.py", "--tasks", "no-such-task"], timeout=60)
+        r = helpers.run_python(["-B", helpers.BENCH / "run_suite.py", "--tasks", "no-such-task"], timeout=60)
         self.assertEqual(r.returncode, 2)
         self.assertIn("unknown task(s): no-such-task", r.stderr)
 
@@ -220,6 +223,7 @@ class HeadlessRunTests(unittest.TestCase):
     def test_ctrl_c_style_stop_of_a_run_means_exit_code_1(self):
         # A real console Ctrl+C cannot be sent to a windowless process, so this runs main() in-process
         # with run_tasks and a handler-installed STOP, the same path a key press takes.
+        helpers.require_sandbox()
         reset_stop(self)
         folder = scratch_paths(self)
         fake = helpers.start_fake_llama(self, script=[{"tool_calls": [tool("wait_web", seconds=30)]}])
@@ -258,6 +262,7 @@ class HeadlessBrowserTests(unittest.TestCase):
         scratch_paths(self)
 
     def start(self, **over):
+        helpers.require_sandbox()
         browser = AGENT.Browser(settings(**over), headless=True)
         self.addCleanup(browser.close)
         with quiet():

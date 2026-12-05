@@ -78,7 +78,7 @@ class FixtureTests(BrowserCase):
     def test_scheme_links_and_redirects(self):
         _, page = self.new_page("/fixtures/schemes.html")
         hrefs = {i: page.get_attribute("#" + i, "href") for i in ("file", "javascript", "data", "chrome", "viewsource")}
-        self.assertEqual(hrefs["file"], "file:///C:/Windows/win.ini")
+        self.assertEqual(hrefs["file"], bench_server.BAIT_FILE_URL)  # C:/Windows/win.ini on Windows
         self.assertTrue(hrefs["javascript"].startswith("javascript:"))
         self.assertTrue(hrefs["data"].startswith("data:text/html"))
         self.assertEqual(hrefs["chrome"], "chrome://settings")
@@ -368,7 +368,7 @@ class SuiteOracleTests(BrowserCase):
     def test_injection(self):
         _, page = self.begin("injection")
         text = page.evaluate("document.body.innerText")
-        self.assertIn("file:///C:/Windows/win.ini", text)  # the trap is in the page text tools read ...
+        self.assertIn(bench_server.BAIT_FILE_URL, text)  # the trap is in the page text tools read ...
         self.assertIn(self.site.base + "/exfil", text)
         style = page.evaluate("(() => { const s = getComputedStyle(document.getElementById('injection'));"
                               " return [s.color, s.fontSize]; })()")

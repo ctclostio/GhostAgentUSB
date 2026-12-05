@@ -6,7 +6,7 @@ import re
 
 from .console import one_line
 from .prompts import FOLLOW_UP_PREFIX, SUMMARY_LABEL
-from .tools import describe_call
+from .tools import TERMINAL_TOOL_NAMES, describe_call
 
 
 # --------------------------------------------------------------------------------------------
@@ -125,6 +125,10 @@ def step_note(n, assistant, results):
         name = (call.get("function") or {}).get("name") or "?"
         what = describe_call(name, _call_args(call))
         result = str(results.get(call.get("id")) or "")
+        if name in TERMINAL_TOOL_NAMES and result and not result.startswith(("Skipped", "Error")):
+            # The first line of a terminal result is written by the agent and says which command ran
+            # and how it ended; the call itself only holds a step number.
+            what = f"{name}: {result.splitlines()[0]}"
         if result.startswith(("Skipped", "Not run")):
             what += " (not run)"
         elif result.startswith("Error"):

@@ -6,6 +6,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import signal
 import socket
 import subprocess
@@ -20,15 +21,15 @@ from . import paths, runstate
 from .backends import backend_is_auto, gpu_key, nvidia_smi_gpus, pick_backend, remember_bad_backend
 from .console import LiveLine, c, clean, console_only, err, first_line, info, warn
 from .gguf import DEFAULT_MOE_RESERVE_MIB, VISION_RESERVE_MIB, model_layout, moe_reserve_mib
+from .linuxsys import IS_LINUX, linux_missing_library, linux_reaper_add, linux_set_affinity
 from .modelcopy import CopyCancelled, Progress, _size_of, decide_model_copy, eta_text, model_files, record_load_speed
 from .paths import BIN, hide_home, hide_home_in_file, pc_data_dir
-from .preflight import context_size, gb, is_dense, model_alias, model_path, preserves_reasoning
+from .preflight import BUILD_SCRIPT_FILE, context_size, gb, is_dense, model_alias, model_path, preserves_reasoning
 from .questions import _keyboard, ask_console
 from .screenshot import MAX_IMAGE_TILES, MIN_IMAGE_TILES
 from .serverflags import LOCKDOWN_SERVER_FLAGS, flat_args, keep_supported_flags, server_flags
-from .winproc import (CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, blocked_message, default_threads, dll_not_found,
-                      has_console, keep_pc_awake, process_cpu_seconds, process_read_bytes, vc_runtime_advice,
-                      vc_runtime_missing)
+from .winproc import (LLAMA_SERVER_EXE, blocked_message, default_threads, dll_not_found, has_console, keep_pc_awake,
+                      process_cpu_seconds, process_read_bytes, spawn_flags, vc_runtime_advice, vc_runtime_missing)
 
 
 # --------------------------------------------------------------------------------------------
@@ -125,6 +126,12 @@ def parse_affinity_mask(text):
 def set_process_affinity(proc, mask):
     """Keep a child process on the logical CPUs in `mask` (benchmarks: --affinity-mask). Bits for
     CPUs this PC does not have are dropped. Returns the mask applied, or None."""
+    if IS_LINUX and proc is not None:
+        applied = linux_set_affinity(proc.pid, mask)
+        if applied is None:
+            warn(f"The affinity mask {mask:#x} could not be applied to llama-server (it selects none of the CPUs "
+                 "the agent may use, or Linux refused); not applied.")
+        return applied
     if os.name != "nt" or proc is None:
         return None
     from ctypes import wintypes
@@ -182,7 +189,8 @@ def flag_value(args, flag):
 
 
 def loggable_command(args):
-    """The command line for the log: no API key, and the home folder written as %USERPROFILE%."""
+    """The command line for the log: no API key, and the home folder written as %USERPROFILE% (~ off
+    Windows, where the line is quoted the way a shell reads it)."""
     shown, hide_next = [], False
     for a in args:
         if hide_next:
@@ -195,6 +203,9 @@ def loggable_command(args):
             shown.append("--api-key=<hidden>")
         else:
             shown.append(a)
+    if os.name != "nt":
+        # (The placeholder stays as it is: quoted, it would read as if the key were "<hidden>".)
+        return hide_home(" ".join(a if a.endswith("<hidden>") and a not in args else shlex.quote(a) for a in shown))
     return hide_home(subprocess.list2cmdline(shown))
 
 
@@ -568,13 +579,13 @@ class LlamaServer:
             weaker = [f for f in new if f in LOCKDOWN_SERVER_FLAGS]
             if weaker:
                 self._say("warn", f"Without {', '.join(weaker)} the model server is locked down less tightly (its "
-                                  "key still protects it). Run Build GhostAgent.cmd again for the llama.cpp build "
+                                  f"key still protects it). Run {BUILD_SCRIPT_FILE} again for the llama.cpp build "
                                   "GhostAgent was made for.")
         new = [f for f in missing if ("miss", backend, f) not in self._noticed]
         if new:
             self._noticed.update(("miss", backend, f) for f in new)
             self._say("warn", f"This llama.cpp build ({backend}) does not list {', '.join(new)}, which the agent needs; "
-                              "the model server may not start. Run Build GhostAgent.cmd again.")
+                              f"the model server may not start. Run {BUILD_SCRIPT_FILE} again.")
         args = [str(exe)] + flat_args(groups) + extra
 
         env_extra = {}
@@ -584,6 +595,7 @@ class LlamaServer:
             env_extra["GGML_OP_OFFLOAD_MIN_BATCH"] = str(int(s["op_offload_min_batch"]))
         # Ctrl+Break reaches only a process on this window's console. Without a console here (a test
         # or a service), a child without CREATE_NO_WINDOW would open a console window of its own.
+        # (Off Windows there is no such window, and the stop is a SIGINT sent to the server itself.)
         graceful = bool(s.get("graceful_server_stop")) and has_console()
 
         paths.LOGS.mkdir(parents=True, exist_ok=True)
@@ -591,20 +603,25 @@ class LlamaServer:
         log = open(self.log_path, "w", encoding="utf-8", errors="replace")
         log.write("command: " + loggable_command(args) + "\n\n")
         log.flush()
+        what = f"{exe.name} ({backend} build), an unsigned program from the official llama.cpp release"
+        if os.name != "nt":
+            what = f"{exe.name} ({backend} build), a program from the official llama.cpp release"
         # A separate process group keeps Ctrl+C (stop the current task) away from the server. Without
         # a console of its own (graceful_server_stop) it shares this window's console, which is what
-        # lets stop() send it Ctrl+Break.
-        flags = CREATE_NEW_PROCESS_GROUP | (0 if graceful else CREATE_NO_WINDOW)
+        # lets stop() send it Ctrl+Break. (Off Windows the group is a session of its own.)
         try:
             self.proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=str(exe.parent),
-                                         env=server_environment(self.api_key, env_extra), creationflags=flags)
+                                         env=server_environment(self.api_key, env_extra),
+                                         **spawn_flags(new_group=True, no_window=not graceful))
         except OSError as e:
             log.close()
-            msg = blocked_message(e, f"{exe.name} ({backend} build), an unsigned program from the official llama.cpp release")
+            msg = blocked_message(e, what)
             raise SystemExit(msg or f"Could not start {exe} ({first_line(e)}).") from None
         finally:
             if not log.closed:
                 log.close()  # the server has its own handle to it
+        if IS_LINUX:
+            linux_reaper_add(self.proc.pid)  # ended with the agent, even when the agent is killed
         self._graceful = graceful
         self.load_bytes = sum(_size_of(f) for f in (model, mmproj))
         if self.affinity_mask is not None:
@@ -657,8 +674,10 @@ class LlamaServer:
                 err("The model server stopped while loading. Last lines of its log:")
                 for line in self.tail(25):
                     print("    " + clean(line))
+                if IS_LINUX:
+                    self._say_missing_library(code)
                 if dll_not_found(code):
-                    exe = Path(self.choice[1]) if self.choice else BIN / "cpu" / "llama-server.exe"
+                    exe = Path(self.choice[1]) if self.choice else BIN / "cpu" / LLAMA_SERVER_EXE
                     missing = vc_runtime_missing(exe.parent)
                     if missing:
                         raise SystemExit(vc_runtime_advice(missing))  # every build needs it: no point trying another
@@ -697,6 +716,21 @@ class LlamaServer:
                     watch.last_activity = time.monotonic()
                 last = None
             time.sleep(0.5)
+
+    def _say_missing_library(self, code):
+        """Linux: name the library (or the version of the system's C or C++ library) a build that
+        would not start lacks. Another build may not need it, so this is not the end of the run."""
+        missing = linux_missing_library("\n".join(self.tail(200)))
+        if not missing and code != 127:  # 127: what the program loader exits with
+            return
+        build = f"The {self.choice[0]} build of llama-server" if self.choice else "llama-server"
+        if not missing:
+            err(f"{build} could not load a library it needs. Run {BUILD_SCRIPT_FILE} again to repair the "
+                "llama.cpp files.")
+        elif ".so" in missing:
+            err(f"{build} needs {missing}, which this PC does not have.")
+        else:
+            err(f"{build} needs newer system libraries than this PC has ({missing}).")
 
     def _can_ask(self):
         return not self.unattended and not runstate.HEADLESS and _keyboard() is not None
@@ -745,8 +779,12 @@ class LlamaServer:
             if self._graceful:
                 # Ctrl+Break first: llama-server can then write its closing statistics (the MoE-cache
                 # numbers with -lv 4) before it exits. Tuning runs only; terminate() follows if not.
+                # (Off Windows that is SIGINT, what Ctrl+C sends.)
                 try:
-                    os.kill(self.proc.pid, signal.CTRL_BREAK_EVENT)
+                    if os.name != "nt":
+                        os.kill(self.proc.pid, signal.SIGINT)
+                    else:
+                        os.kill(self.proc.pid, signal.CTRL_BREAK_EVENT)
                     self.proc.wait(15)
                 except Exception:
                     pass

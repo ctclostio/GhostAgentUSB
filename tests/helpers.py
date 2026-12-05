@@ -7,6 +7,18 @@ Importing this module also isolates the test process from the user's own machine
     path can find the user's Chrome or Edge profile;
   * PLAYWRIGHT_BROWSERS_PATH points at the repo's bundled browsers;
   * NO_PROXY covers 127.0.0.1 and localhost (a test of proxy handling must clear it itself).
+
+Off Windows, HOME and the XDG_* folders (data, cache, config, runtime) point into the same temporary
+folder, so nothing reads or writes the real ~/.config, ~/.cache or ~/.local/share, and DISPLAY and
+WAYLAND_DISPLAY are cleared, so no test can open a window on the user's desktop or reach its
+clipboard (a test of a windowed start sets one itself; the browsers here are headless). The program
+folders are GhostAgent/linux there; before the Linux build has run, the tests use the Python that
+runs them, and the browsers folder that GHOSTAGENT_TEST_BROWSERS or PLAYWRIGHT_BROWSERS_PATH names
+(else Playwright's own).
+
+Chromium's sandbox cannot start for root, and the agent refuses to start its browser without it, so
+for root the tests that need the agent's own browser are skipped (needs_sandbox, require_sandbox and
+the factories that call them); tests/run_tests.py says so in one line.
 """
 
 import ast
@@ -26,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 import urllib.parse
 import zlib
 from pathlib import Path
@@ -37,9 +50,54 @@ AGENT_PACKAGE = AGENT_DIR / "ghostagent"
 BENCH = REPO / "tools" / "bench"
 SITE = BENCH / "site"
 SUITE = BENCH / "suite.json"
-PYTHON = REPO / "GhostAgent" / "python" / "python.exe"
-BROWSERS = REPO / "GhostAgent" / "browsers"
+WINDOWS = os.name == "nt"
+LINUX = sys.platform.startswith("linux")
+ROOT_USER = not WINDOWS and os.geteuid() == 0
 CREATE_NO_WINDOW = 0x08000000
+# Keyword arguments for subprocess that keep a console window from opening (Windows only).
+NO_WINDOW = {"creationflags": CREATE_NO_WINDOW} if WINDOWS else {}
+
+
+def spawn_kwargs(kw):
+    """From what the agent passed to Popen, the arguments that say how the child is started (its
+    window and process group on Windows, its session elsewhere): for a stand-in that starts another
+    program the same way."""
+    return {k: kw[k] for k in ("creationflags", "start_new_session") if k in kw}
+
+
+def assert_no_window(test, kw, expected=True):
+    """What subprocess was asked for a child process: on Windows the CREATE_NO_WINDOW bit is set
+    (or, with expected=False, clear). Elsewhere there are no console windows and subprocess refuses
+    creationflags, so it must not be passed at all."""
+    if WINDOWS:
+        test.assertEqual(kw["creationflags"] & CREATE_NO_WINDOW, CREATE_NO_WINDOW if expected else 0)
+    else:
+        test.assertNotIn("creationflags", kw)
+
+
+# One entry of the agent's linux_pci_gpus(): an NVIDIA card that runs on NVIDIA's own driver.
+NVIDIA_PCI_CARD = {"slot": "0000:01:00.0", "vendor": "0x10de", "device": "0x2d39", "class": "0x030000", "driver": "nvidia"}
+# Where the bundled Chromium's program is, under BROWSERS.
+CHROMIUM_GLOB = "chromium-*/chrome-win64/chrome.exe" if WINDOWS else "chromium-*/chrome-linux64/chrome"
+# The build script's name, as the agent's messages give it.
+BUILD_SCRIPT = "Build GhostAgent.cmd" if WINDOWS else "build-ghostagent.sh"
+# The folder the build puts the programs in: GhostAgent itself on Windows, GhostAgent/linux elsewhere.
+PLATFORM_DIR = REPO / "GhostAgent" if WINDOWS else REPO / "GhostAgent" / "linux"
+BUNDLED_BROWSERS = PLATFORM_DIR / "browsers"
+if WINDOWS:
+    PYTHON = REPO / "GhostAgent" / "python" / "python.exe"
+    BROWSERS = BUNDLED_BROWSERS
+else:
+    PYTHON = PLATFORM_DIR / "python" / "bin" / "python3.14"
+    BROWSERS = BUNDLED_BROWSERS
+    if not PYTHON.is_file():
+        PYTHON = Path(sys.executable)  # not built yet: the Python that runs the tests
+    if not BROWSERS.is_dir():
+        # Not built yet: the folder the caller named (GHOSTAGENT_TEST_BROWSERS, else a
+        # PLAYWRIGHT_BROWSERS_PATH that was already set), else where Playwright installs by default
+        # (worked out here, before HOME is pointed at a scratch folder below).
+        BROWSERS = Path(os.environ.get("GHOSTAGENT_TEST_BROWSERS") or os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+                        or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright")
 
 for _p in (str(TESTS), str(BENCH), str(AGENT_DIR)):
     if _p not in sys.path:
@@ -53,6 +111,52 @@ os.environ["GHOST_CHROME_USER_DATA"] = str(TMP / "no-chrome-profile")
 os.environ["GHOST_EDGE_USER_DATA"] = str(TMP / "no-edge-profile")
 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(BROWSERS)
 os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+if not WINDOWS:
+    for _name, _folder in (("HOME", "Home"), ("XDG_DATA_HOME", "Home/.local/share"), ("XDG_CACHE_HOME", "Home/.cache"),
+                           ("XDG_CONFIG_HOME", "Home/.config"), ("XDG_RUNTIME_DIR", "Runtime")):
+        (TMP / _folder).mkdir(parents=True, exist_ok=True)
+        os.environ[_name] = str(TMP / _folder)
+    os.chmod(TMP / "Runtime", 0o700)
+    # No window on the user's desktop and nothing on its clipboard; the launcher's own switch off.
+    for _name in ("CHROME_USER_DATA_DIR", "GHOSTAGENT_PAUSE", "DISPLAY", "WAYLAND_DISPLAY"):
+        os.environ.pop(_name, None)
+
+# Chromium's sandbox cannot start as root, and the agent never starts its browser without it unless
+# allow_unsandboxed_browser is set. Tests that start the agent's own browser are skipped for root.
+SANDBOX_SKIP = "Chromium's sandbox cannot start as root; run the tests as a normal user"
+BUNDLED_BROWSER_SKIP = "needs the Linux build's browser in GhostAgent/linux/browsers; run build-ghostagent.sh"
+NO_CHROMIUM_SKIP = ("no Chromium to test with: run build-ghostagent.sh, or name a Playwright browsers folder in "
+                    "GHOSTAGENT_TEST_BROWSERS")
+needs_sandbox = unittest.skipIf(ROOT_USER, SANDBOX_SKIP)
+
+
+def require_chromium():
+    """For anything that starts Chromium in this process. Off Windows before the Linux build has run,
+    the test is skipped when the folder the tests use in its place (see BROWSERS) has no Chromium
+    either. With a built tree, and on Windows, nothing is skipped."""
+    if BROWSERS != BUNDLED_BROWSERS and not any(BROWSERS.glob(CHROMIUM_GLOB)):
+        raise unittest.SkipTest(NO_CHROMIUM_SKIP)
+
+
+def require_sandbox():
+    """For a factory or a test that starts the agent's own browser in this process (the bundled
+    Chromium, or a stand-in for the user's Chrome): skips the test for root, and where there is no
+    Chromium yet (require_chromium). The decorator needs_sandbox does the first for a whole class
+    or test."""
+    if ROOT_USER:
+        raise unittest.SkipTest(SANDBOX_SKIP)
+    require_chromium()
+
+
+def require_bundled_browser():
+    """For a factory or a test that runs the agent's command line with its browser: a separate
+    process always uses the browsers folder on the drive, so off Windows the test is skipped until
+    the Linux build has put one there (and for root, like require_sandbox). On Windows nothing is
+    skipped."""
+    if not WINDOWS and not BUNDLED_BROWSERS.is_dir():
+        raise unittest.SkipTest(BUNDLED_BROWSER_SKIP)
+    require_sandbox()
+
 
 import fake_llama  # noqa: E402  (tools\bench, on sys.path above)
 import bench_server  # noqa: E402
@@ -73,11 +177,15 @@ def temp_dir(test=None, prefix="t-"):
 @contextlib.contextmanager
 def isolated_env(**extra):
     """Fresh LOCALAPPDATA, APPDATA and USERPROFILE folders (plus any extra variables) for one block.
+    Off Windows also HOME (the same folder as USERPROFILE) and the XDG_* folders under it.
     Yields the base folder. Everything is restored afterwards."""
     base = Path(tempfile.mkdtemp(prefix="env-", dir=TMP))
     values = {"LOCALAPPDATA": base / "LocalAppData", "APPDATA": base / "AppData", "USERPROFILE": base / "Home"}
+    if not WINDOWS:
+        values.update({"HOME": base / "Home", "XDG_DATA_HOME": base / "Home" / ".local" / "share",
+                       "XDG_CACHE_HOME": base / "Home" / ".cache", "XDG_CONFIG_HOME": base / "Home" / ".config"})
     for p in values.values():
-        p.mkdir()
+        p.mkdir(parents=True, exist_ok=True)
     values = {k: str(v) for k, v in values.items()}
     values.update({k: str(v) for k, v in extra.items()})
     saved = {k: os.environ.get(k) for k in values}
@@ -91,6 +199,39 @@ def isolated_env(**extra):
             else:
                 os.environ[k] = v
         shutil.rmtree(base, ignore_errors=True)
+
+
+def pc_env(folder):
+    """The variables that make `folder` the place for what the agent keeps on this PC (its GhostAgent
+    folder there): LOCALAPPDATA, and off Windows XDG_DATA_HOME, which is what counts there."""
+    env = {"LOCALAPPDATA": str(folder)}
+    if not WINDOWS:
+        env["XDG_DATA_HOME"] = str(folder)
+    return env
+
+
+def pc_data_folder(base):
+    """Inside isolated_env (which yields `base`), the folder the agent keeps its things in on this
+    PC: %LOCALAPPDATA%\\GhostAgent, and off Windows ~/.local/share/GhostAgent."""
+    if WINDOWS:
+        return Path(base) / "LocalAppData" / "GhostAgent"
+    return Path(base) / "Home" / ".local" / "share" / "GhostAgent"
+
+
+def temp_env(folder):
+    """The variables that make `folder` the PC's temporary folder for a block or a child process:
+    TEMP and TMP. Off Windows also TMPDIR (which Python reads first there) and XDG_CACHE_HOME, so
+    that the agent's browser caches are under it too (see browser_cache_home)."""
+    env = {"TEMP": str(folder), "TMP": str(folder)}
+    if not WINDOWS:
+        env.update(TMPDIR=str(folder), XDG_CACHE_HOME=str(folder))
+    return env
+
+
+def browser_cache_home(folder):
+    """Where the agent keeps its browser caches while temp_env(folder) is in force: in the temporary
+    folder itself on Windows, in the cache folder's GhostAgent folder elsewhere."""
+    return Path(folder) if WINDOWS else Path(folder) / "GhostAgent"
 
 
 def free_port():
@@ -179,7 +320,20 @@ def import_agent():
     global _AGENT_VIEW
     if _AGENT_VIEW is None:
         _AGENT_VIEW = AgentView(agent_modules())
+        use_test_browsers()
     return _AGENT_VIEW
+
+
+def use_test_browsers():
+    """Off Windows before the Linux build has run, the browsers folder on the drive is missing and
+    the tests use another one (BROWSERS): point the agent loaded in this process, and Playwright,
+    at it. With a built tree (and always on Windows) this changes nothing."""
+    if BROWSERS == BUNDLED_BROWSERS:
+        return
+    if _AGENT_VIEW is not None and _AGENT_VIEW._owner("BROWSERS") is not None:
+        for module in _AGENT_VIEW._lookup_sites("BROWSERS"):
+            module.BROWSERS = BROWSERS
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(BROWSERS)
 
 
 def agent_sources():
@@ -323,6 +477,8 @@ def launch_chromium(playwright, **kwargs):
 def headless_chromium(**kwargs):
     """Yields (playwright, browser); both are closed afterwards."""
     from playwright.sync_api import sync_playwright
+    require_chromium()
+    use_test_browsers()
     with sync_playwright() as pw:
         browser = launch_chromium(pw, **kwargs)
         try:
@@ -356,14 +512,13 @@ def wait_until(predicate, timeout=5.0, interval=0.05):
 def run_python(args, timeout=120, **kwargs):
     """Run a script with the stick's Python (-I), without a console window. Returns CompletedProcess."""
     return subprocess.run([str(PYTHON), "-I"] + [str(a) for a in args], capture_output=True, text=True,
-                          timeout=timeout, creationflags=CREATE_NO_WINDOW, cwd=str(REPO), **kwargs)
+                          timeout=timeout, cwd=str(REPO), **NO_WINDOW, **kwargs)
 
 
 def start_python(args, **kwargs):
     """Start a script with the stick's Python (-I) in the background, without a console window."""
     return subprocess.Popen([str(PYTHON), "-I"] + [str(a) for a in args], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, creationflags=CREATE_NO_WINDOW,
-                            cwd=str(REPO), **kwargs)
+                            stderr=subprocess.STDOUT, text=True, cwd=str(REPO), **NO_WINDOW, **kwargs)
 
 
 def wait_for_http(url, timeout=15.0):
