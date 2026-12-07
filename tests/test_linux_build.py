@@ -157,11 +157,15 @@ class PinTests(unittest.TestCase):
             if p["kind"] != "chromium-file":
                 self.assertTrue(p["urls"], p["name"])
 
-    def test_llama_default_tag_is_the_windows_one(self):
-        self.assertEqual(self.b.DEFAULT_LLAMA_TAG, "b11669")
-        self.assertIn("[string]$LlamaTag = 'b11669'", WINDOWS_BUILD.read_text(encoding="ascii"))
-        self.assertEqual(self.b.parse_args([]).llama_tag, "b11669")
+    def test_llama_default_tag_is_b12977_on_linux_and_windows_keeps_its_own(self):
+        self.assertEqual(self.b.DEFAULT_LLAMA_TAG, "b12977")
+        self.assertEqual(self.b.parse_args([]).llama_tag, "b12977")
+        self.assertEqual(self.b.parse_args(["--llama-tag", "b11669"]).llama_tag, "b11669")  # still one option away
         self.assertEqual(self.b.llama_tags(self.pins), ["b11669", "b12359", "b12977"])
+        # The Windows build is not touched by this: it stays on b11669 and does not know b12977.
+        windows = WINDOWS_BUILD.read_text(encoding="ascii")
+        self.assertIn("[string]$LlamaTag = 'b11669'", windows)
+        self.assertNotIn("b12977", windows)
 
     def test_each_tag_has_the_four_backends(self):
         for tag in self.b.llama_tags(self.pins):

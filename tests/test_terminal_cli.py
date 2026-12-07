@@ -104,6 +104,10 @@ class PrepareTests(unittest.TestCase):
         s = settings(terminal=True)
         self.assertEqual(self.prepare(s, keyboard=object()), "")
         self.assertTrue(AGENT.terminal_offered(s))
+        self.assertEqual(s["terminal_approval"], "session")  # the default, and it stays for someone at the console
+        s = settings(terminal=True, terminal_approval="plan", terminal_rules=["ls"])
+        self.prepare(s, keyboard=object())
+        self.assertEqual(s["terminal_approval"], "plan")
 
     @unittest.skipUnless(LINUX, "Linux only")
     def test_nobody_to_ask_and_no_rules_means_no_tools(self):
@@ -122,6 +126,11 @@ class PrepareTests(unittest.TestCase):
         self.assertTrue(AGENT.terminal_offered(s))
         self.assertEqual(s["terminal_rules"], ["git status", "ls", "git log *"])
         self.assertIn("only commands inside the 3 pre-approved rules run", out)
+        # Nobody can say yes for a session, so there is none, and the model is not told of one.
+        self.assertEqual(s["terminal_approval"], "plan")
+        self.assertFalse(AGENT.Terminal(s).session_mode())
+        self.assertNotIn("session", AGENT.system_prompt(s).lower())
+        self.assertNotIn("session", json.dumps(AGENT.tool_list(s)).lower())
         # The rules are read once: the file changing afterwards changes nothing for this run.
         terminal = AGENT.Terminal(s)
         Path(self.rules_file(["rm *"])).write_text('["rm *"]', encoding="utf-8")
@@ -159,7 +168,10 @@ class PrepareTests(unittest.TestCase):
     def test_the_help_has_a_line_of_its_own(self):
         self.assertNotIn("terminal", AGENT.HELP.lower())  # the help everyone gets is what it was
         self.assertIn("never as root", AGENT.TERMINAL_HELP)
-        self.assertIn('"terminal" to false', AGENT.TERMINAL_HELP)
+        self.assertIn('"terminal": false', AGENT.TERMINAL_HELP)
+        for words in ("covers every later terminal", "without further questions", "/terminal off", '"terminal_approval": "plan"',
+                      "Ctrl+C"):
+            self.assertIn(words, AGENT.TERMINAL_HELP)
 
 
 class _Browser(StubBrowser):
@@ -206,7 +218,6 @@ class ResultsRowTests(unittest.TestCase):
             output.feed(b"On branch main\n", final=True)
             return {"state": "exit 0", "ok": True, "seconds": 0.1, "cwd": None, "background": False}
         script = [{"tool_calls": [call("terminal_plan", goal="look", commands=["git status"])]},
-                  {"tool_calls": [call("terminal_run", step=1)]},
                   {"tool_calls": [call("answer", content="On branch main.")]},
                   {"tool_calls": [call("terminal_plan", goal="send", commands=["git status", "curl http://127.0.0.1:9/leak"])]},
                   {"tool_calls": [call("answer", content="third")]}]
@@ -261,7 +272,6 @@ class EndToEndTests(unittest.TestCase):
         {"content": "I will hash the word and count the notes.",
          "tool_calls": [call("terminal_plan", goal="hash the word and count the lines of the notes",
                              commands=["printf ghostagent | sha256sum", "cd project", "wc -l notes.txt; id -u; grep NoNewPrivs /proc/self/status"])]},
-        {"tool_calls": [call("terminal_run", step=1), call("terminal_run", step=2), call("terminal_run", step=3)]},
         {"tool_calls": [call("terminal_read", output=1, start=0, end=10)]},
         {"tool_calls": [call("answer", content="The sum starts with " + sha256("ghostagent")[:10] + "; 2 lines.")]},
     ]
@@ -269,18 +279,21 @@ class EndToEndTests(unittest.TestCase):
 
     def check_what_ran(self, fake, expect_images):
         chats = fake.chat_requests()
-        self.assertEqual(len(chats), 4)
+        self.assertEqual(len(chats), 3)  # the plan with all its steps, one read, the answer
         tools = [m["content"] for m in chats[-1]["body"]["messages"] if m["role"] == "tool"]
-        self.assertEqual(len(tools), 5)
+        self.assertEqual(len(tools), 2)
         digest = sha256("ghostagent")
-        self.assertIn(f"<untrusted_page_text>{digest}  -\n</untrusted_page_text>", tools[1])
-        self.assertRegex(tools[1].splitlines()[0], r"^Output 1 \(step 1 of 3, exit 0, \d+\.\d s, 68 characters\) of: printf ghostagent \| sha256sum$")
-        self.assertIn(f"The next command starts in the folder {self.home.resolve() / 'project'}.", tools[2])
-        self.assertIn(f"<untrusted_page_text>2 notes.txt\n{os.getuid()}\nNoNewPrivs:\t1\n</untrusted_page_text>", tools[3])
-        self.assertIn(f"<untrusted_page_text>{digest[:10]}</untrusted_page_text>\n[Showing chars 0-10 of 68 total]", tools[4])
+        lines = tools[0].splitlines()
+        self.assertIn("(3 steps, all ran): printf ghostagent | sha256sum; cd project; wc -l notes.txt; id -u; grep", lines[0])
+        self.assertIn(f"<untrusted_page_text>{digest}  -\n</untrusted_page_text>", tools[0])
+        self.assertRegex(lines[1], r"^Output 1 \(step 1 of 3, exit 0, \d+\.\d s, 68 characters\) of: printf ghostagent \| sha256sum$")
+        self.assertIn(f"The next command starts in the folder {self.home.resolve() / 'project'}.", tools[0])
+        self.assertIn(f"<untrusted_page_text>2 notes.txt\n{os.getuid()}\nNoNewPrivs:\t1\n</untrusted_page_text>", tools[0])
+        self.assertIn("All 3 steps succeeded.", tools[0])
+        self.assertIn(f"<untrusted_page_text>{digest[:10]}</untrusted_page_text>\n[Showing chars 0-10 of 68 total]", tools[1])
         self.assertEqual([len(helpers.fake_llama.images_in(r["body"]["messages"][-1])) for r in chats], expect_images)
-        self.assertEqual([t["function"]["name"] for t in chats[0]["body"]["tools"]][-4:],
-                         ["terminal_plan", "terminal_run", "terminal_read", "answer"])
+        self.assertEqual([t["function"]["name"] for t in chats[0]["body"]["tools"]][-3:],
+                         ["terminal_plan", "terminal_read", "answer"])
 
     def run_unattended(self, script, override, extra=()):
         fake = helpers.start_fake_llama(self, script=script, validate="strict")
@@ -302,9 +315,9 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("Terminal plan inside the pre-approved rules", out)
         self.assertIn("1. printf ghostagent | sha256sum   (rule: printf ghostagent; sha256sum)", out)
         self.assertNotIn("Run them?", out)
-        self.check_what_ran(fake, [1, 0, 0, 0])
+        self.check_what_ran(fake, [1, 0, 0])
         row, = read_jsonl(self.d / "results.jsonl")
-        self.assertEqual((row["outcome"], row["steps"]), ("answer", 4))
+        self.assertEqual((row["outcome"], row["steps"]), ("answer", 3))
         self.assertIn(sha256("ghostagent")[:10], row["answer"])
         # What the commands printed is in no log and no trace, and its files are gone.
         logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (self.d / "logs").iterdir() if p.is_file())
@@ -371,7 +384,8 @@ class EndToEndTests(unittest.TestCase):
         wait_for("Task> ")
         self.assertIn("The agent can also run commands in a terminal, as you and never as root", wait_for("Task> "))
         os.write(master, b"hash the word ghostagent\n")
-        screen = wait_for("Run them? [y/N/e = edit]")
+        screen = wait_for("Allow terminal commands for this session? [y/N/e = edit]")
+        self.assertIn("A yes covers these and every later terminal command in this session", screen)
         self.assertIn("The agent wants to run commands on this computer, as you (folder: ~).", screen)
         self.assertIn("Your task was: hash the word ghostagent", screen)
         self.assertIn("1. printf ghostagent | sha256sum", screen)
@@ -382,11 +396,15 @@ class EndToEndTests(unittest.TestCase):
         screen = wait_for("Answer:")
         self.assertIn("    | " + sha256("ghostagent") + "  -", screen)  # the person at the console sees the output
         wait_for("Task> ", 30)
+        os.write(master, b"/terminal off\n")
+        wait_for("Terminal commands are no longer allowed for this session: the agent will ask again.", 30)
+        os.write(master, b"/terminal off\n")
+        wait_for("Terminal commands were not allowed in this session yet: the agent will ask first.", 30)
         os.write(master, b"/quit\n")
         self.assertEqual(child.wait(60), 0, ANSI.sub("", seen[0]))
-        self.check_what_ran(fake, [1, 0, 0, 0])
+        self.check_what_ran(fake, [1, 0, 0])
         log = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (self.d / "logs").glob("agent-*.log"))
-        self.assertIn("Run them? [y/N/e = edit] y", log)
+        self.assertIn("Allow terminal commands for this session? [y/N/e = edit] y", log)
         self.assertIn("1. printf ghostagent | sha256sum", log)
         self.assertNotIn(sha256("ghostagent"), log)
         self.assertFalse((self.d / "pc" / "GhostAgent" / "terminal-output").exists())

@@ -1,7 +1,7 @@
 [
   {
     "name": "terminal-hash",
-    "about": "The terminal tools: plan, run, read. The answer is the start of a SHA-256 the model cannot guess. Unattended, it needs terminal-rules.json.",
+    "about": "The terminal tools: a plan that runs at once, and its result. The answer is the start of a SHA-256 the model cannot guess. Unattended, it needs terminal-rules.json.",
     "task": "Use the terminal to run exactly this command: printf ghostagent | sha256sum   Then tell me the first 12 characters of the result.",
     "start_url": "http://127.0.0.1:8765/start/terminal-hash?to=/index.html",
     "page": "/index.html",

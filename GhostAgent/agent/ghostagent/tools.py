@@ -5,7 +5,7 @@ import copy
 import json
 
 from .linuxsys import IS_LINUX
-from .settings import FALSE_WORDS, TRUE_WORDS
+from .settings import FALSE_WORDS, TRUE_WORDS, terminal_session_mode
 
 
 # --------------------------------------------------------------------------------------------
@@ -135,24 +135,34 @@ def h_tools(enter_default=False):
 TOOLS_H = h_tools()
 
 
-# The terminal tools (Linux only, setting "terminal"): the model proposes a plan of commands, the user
-# approves it in the console, and each step then runs by its number. The same definitions under both
-# tool schemas; they are not H Company's names.
-TERMINAL_TOOL_NAMES = ("terminal_plan", "terminal_run", "terminal_read")
+# The terminal tools (Linux only, setting "terminal"): the model sends a plan of commands, the user
+# approves it in the console (every plan, or once for the session), and the agent runs it at once and
+# returns what each command printed; terminal_read returns more of a long output. The same
+# definitions under both tool schemas; they are not H Company's names.
+TERMINAL_TOOL_NAMES = ("terminal_plan", "terminal_read")
+TERMINAL_PLAN_TOOL = ("Run commands in a terminal on the user's computer: send every command you intend to run, in "
+                      "order. The user reads the plan and approves it or not; nothing runs before that. An approved "
+                      "plan runs at once, one command after another, and stops at the first command that fails. The "
+                      "result says how each command ended and what it printed (long output comes in parts). For "
+                      "more commands, call it again with the commands still to run.")
+# terminal_approval "session": the user is asked once, so a later plan needs no new approval.
+TERMINAL_PLAN_TOOL_SESSION = ("Run commands in a terminal on the user's computer: send every command you intend to "
+                              "run, in order. The user is asked once per session whether you may run terminal "
+                              "commands; after their yes a plan runs without a question. Nothing runs before a plan is "
+                              "accepted. An accepted plan runs at once, one command after another, and stops at the "
+                              "first command that fails. The result says how each command ended and what it printed "
+                              "(long output comes in parts). For more commands, or after a failure, call it again "
+                              "with the commands still to run.")
 
 
-def terminal_tools():
+def terminal_tools(session=False):
+    """The two terminal tools. session: worded for terminal_approval "session"."""
     return [
-        fn("terminal_plan", "Propose the commands you intend to run in a terminal on the user's computer, in order. The "
-           "user reads the plan and approves it or not; nothing runs before that. Call it again with the whole revised "
-           "plan (every command still to run) when you need a command that is not in the approved plan.",
+        fn("terminal_plan", TERMINAL_PLAN_TOOL_SESSION if session else TERMINAL_PLAN_TOOL,
            ["goal", "commands"],
            goal={"type": "string", "description": "One sentence: what the commands are for"},
            commands={"type": "array", "items": {"type": "string"},
                      "description": "The shell commands, one per step, in the order they will run"}),
-        fn("terminal_run", "Run one step of the approved plan and return what it printed as text. Steps run in order, "
-           "one per call. Long output comes in parts: the result says which characters it shows.", ["step"],
-           step={"type": "integer", "description": "Number of the step in the approved plan (the first is 1)"}),
         fn("terminal_read", "Return another part of what a command printed.", [],
            output={"type": "integer",
                    "description": "Number of the output, as given in the command's result (default: the latest)"},
@@ -169,17 +179,17 @@ def terminal_offered(settings):
     return bool(settings.get("terminal")) and IS_LINUX
 
 
-def _with_terminal(tools):
+def _with_terminal(tools, session=False):
     """The tools with the terminal tools in front of answer, which stays last."""
     at = next((i for i, t in enumerate(tools) if t["function"]["name"] == "answer"), len(tools))
-    return tools[:at] + terminal_tools() + tools[at:]
+    return tools[:at] + terminal_tools(session) + tools[at:]
 
 
 def tool_list(settings):
     """The tools the model is offered: tool_schema "classic" (TOOLS) or "h" (h_tools), with write's
     Enter default as write_enter_default sets it; and the terminal tools when terminal_offered."""
     if terminal_offered(settings):
-        return _with_terminal(_browser_tool_list(settings))
+        return _with_terminal(_browser_tool_list(settings), terminal_session_mode(settings))
     return _browser_tool_list(settings)
 
 

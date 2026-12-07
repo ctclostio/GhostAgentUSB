@@ -328,6 +328,61 @@ class ServerArgsTests(unittest.TestCase):
         self.assertIn("--alias", args)  # a required flag is passed anyway, with a warning
         self.assertIn("does not list --alias", out)
 
+    def test_thinking_budget_is_a_start_flag_and_off_by_default(self):
+        self.assertEqual(AGENT.DEFAULT_SETTINGS["thinking_budget_tokens"], -1)
+        args, kw, server, out = self.start(settings())
+        self.assertNotIn("--reasoning-budget", args)  # the default: the command line is what it always was
+        before = list(args[1:])
+        args, *_ = self.start(settings(thinking_budget_tokens=-1))
+        self.assertEqual(args[1:], before)
+        for value in (0, 256, 2048):
+            args, kw, server, out = self.start(settings(thinking_budget_tokens=value))
+            self.assertEqual(self.value(args, "--reasoning-budget"), str(value))
+            at = args.index("--reasoning-budget")
+            self.assertEqual(args[1:at] + args[at + 2:], before)  # nothing else changed
+            self.assertNotIn("does not know", out)
+        # A build without the flag starts without it, with a notice.
+        known = (set(AGENT.REQUIRED_SERVER_FLAGS) | set(AGENT.OPTIONAL_SERVER_FLAGS)) - {"--reasoning-budget"}
+        args, kw, server, out = self.start(settings(thinking_budget_tokens=256), supported=known)
+        self.assertNotIn("--reasoning-budget", args)
+        self.assertIn("does not know --reasoning-budget; started without it", out)
+        self.assertIn("--reasoning-budget", AGENT.OPTIONAL_SERVER_FLAGS)
+        doc = json.loads((helpers.REPO / "tools" / "server-flags.json").read_text(encoding="utf-8"))
+        self.assertIn("--reasoning-budget", doc["optional"])
+        self.assertIn("thinking_budget_tokens", doc["_optional_when"]["--reasoning-budget"])
+
+    def test_thinking_budget_is_checked_and_documented(self):
+        for value, kept in ((0, 0), ("512", 512), (-1, -1), (4096.0, 4096)):
+            with quiet() as out:
+                s = AGENT.apply_settings(settings(), {"thinking_budget_tokens": value}, "test")
+            self.assertEqual((s["thinking_budget_tokens"], out.getvalue()), (kept, ""))
+        for bad, words in ((-2, "at least -1"), ("many", "a whole number"), (1.5, "a whole number"), (True, "a whole number"),
+                           (None, "a whole number")):
+            with quiet() as out:
+                s = AGENT.apply_settings(settings(), {"thinking_budget_tokens": bad}, "test")
+            self.assertEqual(s["thinking_budget_tokens"], -1, bad)
+            self.assertIn(words, out.getvalue())
+        shipped = json.loads(AGENT.DEFAULTS_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(shipped["thinking_budget_tokens"], -1)
+        for words in ("-1 = no cap", "--reasoning-budget", "external_server"):
+            self.assertIn(words, shipped["_thinking_budget_tokens"])
+
+    def test_thinking_budget_changes_no_request(self):
+        # The cap is the server's: what the agent sends to the model is the same with and without it.
+        bodies = []
+        for value in (-1, 0, 512):
+            fake = helpers.start_fake_llama(self, script=[{"tool_calls": [call("answer", content="ok")]}], validate="strict")
+            scratch_paths(self)
+            agent = AGENT.Agent(settings(thinking_budget_tokens=value, settle_seconds=0.1), StubServerFor(fake), StubBrowser())
+            with quiet():
+                self.assertEqual(agent.run("say ok"), "ok")
+            request, = fake.chat_requests()
+            body = dict(request["body"])
+            self.assertNotIn("budget", json.dumps(body).lower())
+            body["messages"] = [m for m in body["messages"] if m["role"] == "system"]  # (the task message holds the time)
+            bodies.append(json.dumps(body, sort_keys=True))
+        self.assertEqual(len(set(bodies)), 1)
+
     def test_moe_cache_cpu_share_and_op_offload(self):
         args, kw, server, out = self.start(settings(moe_cache_cpu_share=0.5, op_offload_min_batch=64))
         self.assertEqual(self.value(args, "--moe-cache-cpu-share"), "0.5")

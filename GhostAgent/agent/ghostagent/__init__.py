@@ -3,7 +3,8 @@ DECISIONS.md (next to the GhostAgent folder) describe what it does and why.
 
 The modules, from the bottom up: each one imports only modules listed above it.
 
-  linuxsys      Linux: one agent at a time, the helper that ends child processes, /proc and /sys, keys
+  linuxsys      Linux: one agent at a time, the helper that ends child processes, /proc and /sys, keys,
+                the shell and the system's name for the terminal tools, a GPU stuck in a low-power state
   runstate      run-wide state: HEADLESS (an unattended run) and STOP (Ctrl+C asked the task to stop)
   console       console output: colours or plain lines, progress lines, safe printing, the window
   paths         where the agent writes: logs, downloads, browser profile, settings.json, the console log
@@ -31,7 +32,7 @@ The modules, from the bottom up: each one imports only modules listed above it.
   browser       the browser the agent drives (Playwright)
   history       the conversation's history: screenshots leave, old results are shortened
   steptrace     the step trace (logs\\steps-*.jsonl) and replay recordings
-  terminal      the terminal tools (Linux): the approved plan, running a command, what it printed
+  terminal      the terminal tools (Linux): the plan and the user's yes, running its commands, what they printed
   agentloop     the agent loop: one task, step by step
   forgetpc      /forget-pc
   cli           start-up: the command line, the Task> prompt and unattended runs

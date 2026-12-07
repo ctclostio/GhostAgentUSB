@@ -24,7 +24,8 @@ REQUIRED_SERVER_FLAGS = ("-m", "--mmproj", "--alias", "--host", "--port", "-c", 
 # notice, when the build does not know them. tools\server-flags.json lists both groups.
 OPTIONAL_SERVER_FLAGS = ("--no-reasoning-preserve", "--checkpoint-min-step", "--cache-ram", "--no-cache-idle-slots",
                          "--cors-origins", "--no-slots", "--no-webui", "--device", "-ngl", "--cpu-moe", "--fit",
-                         "--moe-cache-mib", "--fit-target", "--moe-cache-cpu-share", "--image-max-tokens")
+                         "--moe-cache-mib", "--fit-target", "--moe-cache-cpu-share", "--image-max-tokens",
+                         "--reasoning-budget")
 # Of those, the ones that lock the server down: leaving one out gets a warning, not just a notice
 # ("lockdown" in tools\server-flags.json, which the build's smoke test reads too).
 LOCKDOWN_SERVER_FLAGS = ("--cors-origins", "--no-slots", "--no-webui")

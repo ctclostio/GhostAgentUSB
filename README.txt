@@ -9,7 +9,8 @@ WHAT IT IS
   Model    Holo4 by H Company, trained for computer use. Three profiles (see MODEL
            PROFILES): fast = Holo4-35B-A3B Q4_K_M (the default), fast-q8 = the same model
            at Q8_0, accurate = Holo4-27B Q4_K_M (non-commercial license).
-  Runtime  llama.cpp b11669 (b12359 optional), with CUDA 13 / CUDA 12 / Vulkan / CPU builds
+  Runtime  llama.cpp b11669 (b12359 optional; on Linux b12977), with CUDA 13 / CUDA 12 / Vulkan /
+           CPU builds
   Browser  By default a window in your own Google Chrome, so it has your sign-ins. Your
            own Edge, Chrome with a separate profile, or a portable browser on this drive
            are settings away (see BROWSER MODES).
