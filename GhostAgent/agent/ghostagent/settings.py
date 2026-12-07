@@ -69,6 +69,7 @@ DEFAULT_SETTINGS = {
     "top_p": 0.95,
     "min_p": 0.0,
     "max_tokens": 4096,  # 0 = no limit
+    "thinking_budget_tokens": -1,  # most tokens of thinking per step (--reasoning-budget); -1 = no cap
     "seed": -1,  # -1 = random
     "thinking": True,
     # The model's earlier reasoning in its context: "auto" = per model profile (off for the fast
@@ -98,6 +99,7 @@ DEFAULT_SETTINGS = {
     "terminal": True,
     "terminal_timeout_seconds": 600,  # 0 = no limit
     "terminal_rules": [],  # what a run nobody attends may run (see termrules.py)
+    "terminal_approval": "session",  # the user is asked once per run of the agent, or about every "plan"
 }
 
 # Tried in this order when "backend" is "auto". The first build that sees a usable GPU wins.
@@ -136,6 +138,7 @@ SETTING_CHOICES = {
     "tool_schema": ["classic", "h"],
     "settle_mode": ["fixed", "adaptive"],
     "downloads": ["save", "off"],
+    "terminal_approval": ["session", "plan"],
 }
 SETTING_MIN = {
     "port": 1, "ctx_size": 0, "threads": 0, "fit_target_mib": 0, "viewport_width": 320,
@@ -144,7 +147,7 @@ SETTING_MIN = {
     "top_p": 0.0, "min_p": 0.0, "max_tokens": 0, "seed": -1, "settle_seconds": 0.0,
     "checkpoint_min_step": 0, "ctx_checkpoints": 0, "cache_ram_mib": 0, "image_keep_after_evict": 1,
     "moe_cache_mib": 0, "moe_cache_cap_mib": 0, "moe_cache_cpu_share": 0.0, "op_offload_min_batch": 1,
-    "terminal_timeout_seconds": 0,
+    "terminal_timeout_seconds": 0, "thinking_budget_tokens": -1,
 }
 SETTING_MAX = {"port": 65535, "top_p": 1.0, "min_p": 1.0, "settle_seconds": 60.0, "moe_cache_cpu_share": 1.0}
 # llama.cpp keeps the sampling seed in 32 bits (and -1 means a random one), so a bigger seed would be
@@ -284,6 +287,12 @@ def coerce_setting(key, value, default):
             raise BadSetting("text in quotes")
         return value
     return value
+
+
+def terminal_session_mode(settings):
+    """True when one yes at the console allows terminal commands for the rest of this run of the agent
+    (terminal_approval "session", the default); False when every plan is asked about ("plan")."""
+    return str(settings.get("terminal_approval") or "session").strip().lower() != "plan"
 
 
 def check_setting(key, value):

@@ -155,6 +155,9 @@ def prepare_terminal(opts, settings):
         info("The terminal tool is off in this run: nobody is at the console to approve commands, and there are "
              "no terminal_rules.")
     elif rules and (runstate.HEADLESS or _keyboard() is None):
+        # Nobody can give a yes for the session, so there is none: the rules alone decide, and the model
+        # is told about approval what it was told before terminal_approval existed.
+        settings["terminal_approval"] = "plan"
         info(f"terminal: nobody is at the console, so only commands inside the {len(rules)} pre-approved "
              "rule" + ("" if len(rules) == 1 else "s") + " run; anything else ends the task as blocked")
 
@@ -290,6 +293,17 @@ def run_interactive(settings, server, browser):
                 agent.new_conversation()
                 info("The next task starts a new conversation"
                      + (" (with a short summary of the earlier tasks)." if agent.history else "."))
+                continue
+            if task.lower().split() == ["/terminal", "off"]:
+                terminal = getattr(agent, "terminal", None)
+                if terminal is None:
+                    info("The terminal tool is not on in this run.")
+                elif terminal.withdraw_session():
+                    info("Terminal commands are no longer allowed for this session: the agent will ask again.")
+                elif terminal.session_mode():
+                    info("Terminal commands were not allowed in this session yet: the agent will ask first.")
+                else:
+                    info('The agent asks about every plan of terminal commands ("terminal_approval": "plan").')
                 continue
             if task.lower() in ("/forget-pc", "/forgetpc"):
                 forget_pc(settings, forget_later)
@@ -501,6 +515,9 @@ def main(argv=None):
 
     if external:
         info(f"using the model server at {external} (external_server); no model is loaded here")
+        if int(settings.get("thinking_budget_tokens", -1)) >= 0:
+            info("thinking_budget_tokens does nothing with external_server: set the cap on that server "
+                 "(llama-server --reasoning-budget)")
         server = ExternalServer(external, settings["external_server_key"])
     else:
         check_model_files(settings)

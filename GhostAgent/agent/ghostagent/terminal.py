@@ -1,9 +1,9 @@
 """The terminal tools (Linux only): the model proposes a plan of commands, the user approves it in
-the console, and the agent then runs it step by step, as the user and never as root. What a command
-prints is kept whole in a file on this PC and given to the model in parts, marked as untrusted text."""
+the console (once for the whole run of the agent, or plan by plan: terminal_approval), and the agent
+then runs it at once, step by step, as the user and never as root. What a command prints is kept whole in a
+file on this PC and given to the model in parts, marked as untrusted text."""
 
 import codecs
-import difflib
 import json
 import os
 import select
@@ -17,11 +17,12 @@ from pathlib import Path
 from . import runstate
 from .console import LiveLine, _ESCAPE_RE, c, clean, console_only, first_line, info, one_line, warn
 from .guards import UNTRUSTED_TAG_RE, untrusted
-from .linuxsys import IS_LINUX, linux_reaper_add
+from .linuxsys import IS_LINUX, LINUX_SHELLS, linux_reaper_add, linux_shell
 from .pagejs import READER_CHUNK, READER_MAX_CHUNK
 from .paths import keep_private, log_only, pc_data_dir
 from .questions import _keyboard, ask_console
 from .runstate import STOP
+from .settings import terminal_session_mode
 from .steptrace import RUN_ID
 from .termrules import (terminal_command_rules, terminal_escalation, terminal_escalation_message, terminal_parse_rules,
                         terminal_plan_problem, terminal_risk_tags)
@@ -227,7 +228,6 @@ class TerminalOutput:
 TERMINAL_KILL_GRACE_SECONDS = 3     # between SIGTERM and SIGKILL when a command is stopped
 TERMINAL_DRAIN_SECONDS = 1          # how long output is still read once the shell has ended
 TERMINAL_MIN_FREE_BYTES = 1 << 30   # a command is stopped when the disk its output goes to has less free
-TERMINAL_SHELLS = ("/bin/bash", "/usr/bin/bash")
 
 # The program between the agent and the shell. Before anything of the command runs it tells the
 # kernel that this process and everything it starts may never gain privileges (PR_SET_NO_NEW_PRIVS:
@@ -271,13 +271,12 @@ _TERMINAL_REFUSALS = {
 }
 
 
+TERMINAL_SHELLS = LINUX_SHELLS
+
+
 def terminal_shell():
-    """The shell that runs the commands: bash, else /bin/sh. Never the user's own $SHELL: its language
-    could differ from what the model writes and from what the rules can read."""
-    for path in TERMINAL_SHELLS:
-        if os.access(path, os.X_OK):
-            return path
-    return shutil.which("bash") or "/bin/sh"
+    """The shell that runs the commands: bash, else /bin/sh (see linux_shell)."""
+    return linux_shell(TERMINAL_SHELLS)
 
 
 def terminal_environment(base=None):
@@ -442,6 +441,14 @@ TERMINAL_PREVIEW_LINES = 10
 TERMINAL_REACH_LINE = ("They can reach everything your account can. Nothing runs as root. Stops at the first "
                        "command that fails.")
 TERMINAL_TRICK_LINE = "Web pages can trick the agent: approve only commands you understand."
+# terminal_approval "session": the one question of a run of the agent, and what a yes to it covers.
+TERMINAL_SESSION_LINE = ("A yes covers these and every later terminal command in this session, without further "
+                         "questions.")
+TERMINAL_SESSION_TRICK_LINE = ("Web pages can trick the agent: after a yes, watch what it runs. Ctrl+C stops it; "
+                               "/terminal off makes it ask again.")
+TERMINAL_SESSION_QUESTION = "Allow terminal commands for this session?"
+TERMINAL_SESSION_NOTE = ("The user allowed terminal commands for this session: a later plan runs without another "
+                         "question, so do not ask the user to approve one.")
 
 
 def _terminal_short_folder(folder):
@@ -458,38 +465,52 @@ def _terminal_command_lines(prefix, command, note=""):
     return [prefix + first + note] + [" " * (len(prefix) - 2) + "| " + line for line in rest]
 
 
-def terminal_plan_screen(task, goal, commands, folder, earlier=None):
+def terminal_plan_screen(task, goal, commands, folder, done=None, session=False):
     """The lines that show a plan to the user. Every command is there in full (terminal_plan_problem
-    has made sure they can be read). earlier: the plan before this one, as {"done": [(command, how it
-    ended)], "pending": [commands approved and not yet run]}; then the lines say what is new (+), what
-    was approved before (=) and what is dropped (-)."""
-    earlier = earlier or {"done": [], "pending": []}
-    ran = {command for command, _ in earlier["done"]}
-    lines = [f"The agent wants to {'change its plan of commands' if earlier['pending'] else 'run commands'} on this "
-             f"computer, as you (folder: {_terminal_short_folder(folder)}).",
+    has made sure they can be read). done: [(command, how it ended)] of the plans this task ran
+    before, shown above the new commands. session: the question under these lines is the one of
+    terminal_approval "session", so the last lines say what a yes to it covers (three lines then,
+    not two)."""
+    done = list(done or [])
+    ran = {command for command, _ in done}
+    lines = [f"The agent wants to run {'more ' if done else ''}commands on this computer, as you (folder: "
+             f"{_terminal_short_folder(folder)}).",
              "Your task was: " + one_line(clean(task), 300),
              "The agent's reason (written by the model): " + (one_line(clean(goal), 300) or "(none given)")]
-    for command, ended in earlier["done"]:
+    for command, ended in done:
         lines += _terminal_command_lines("   done      ", command, f"   ({ended})")
-
-    def step(mark, j):
-        tags = terminal_risk_tags(commands[j])
-        note = (f"   [{', '.join(tags)}]" if tags else "") + ("   (ran before; runs again)" if commands[j] in ran else "")
-        return _terminal_command_lines(f"    {mark:<5}{j + 1:>2}. ", commands[j], note)
-
-    if earlier["pending"]:
-        matcher = difflib.SequenceMatcher(None, earlier["pending"], commands, autojunk=False)
-        for kind, i1, i2, j1, j2 in matcher.get_opcodes():
-            if kind in ("delete", "replace"):
-                for i in range(i1, i2):
-                    lines += _terminal_command_lines("    -        ", earlier["pending"][i], "   (dropped)")
-            if kind != "delete":
-                for j in range(j1, j2):
-                    lines += step("=" if kind == "equal" else "+ NEW", j)
-    else:
-        for j in range(len(commands)):
-            lines += step("", j)
+    for j, command in enumerate(commands):
+        tags = terminal_risk_tags(command)
+        note = (f"   [{', '.join(tags)}]" if tags else "") + ("   (ran before; runs again)" if command in ran else "")
+        lines += _terminal_command_lines(f"         {j + 1:>2}. ", command, note)
+    if session:
+        return lines + [TERMINAL_REACH_LINE, TERMINAL_SESSION_LINE, TERMINAL_SESSION_TRICK_LINE]
     return lines + [TERMINAL_REACH_LINE, TERMINAL_TRICK_LINE]
+
+
+def terminal_inline_shares(lengths, budget):
+    """How many characters of each output go into one result of `budget` characters in all: every
+    output whole when they fit; otherwise the short ones whole and the long ones an equal share of
+    what is left."""
+    shares = [0] * len(lengths)
+    left = sorted(range(len(lengths)), key=lambda i: lengths[i])
+    while left:
+        i = left.pop(0)
+        shares[i] = min(lengths[i], budget // (len(left) + 1))
+        budget -= shares[i]
+    return shares
+
+
+def terminal_session_lines(goal, commands, folder):
+    """The lines that show a plan nobody is asked about, because the user allowed terminal commands
+    for this session: every command in full, with its notes, before the first of them runs."""
+    lines = ["Terminal plan, as you (folder: " + _terminal_short_folder(folder) + "). You allowed terminal commands "
+             "for this session, so it runs without a question. Ctrl+C stops it.",
+             "The agent's reason (written by the model): " + (one_line(clean(goal), 300) or "(none given)")]
+    for n, command in enumerate(commands, 1):
+        tags = terminal_risk_tags(command)
+        lines += _terminal_command_lines(f"    {n:>2}. ", command, f"   [{', '.join(tags)}]" if tags else "")
+    return lines
 
 
 def terminal_plan_commands(value):
@@ -533,8 +554,10 @@ class TerminalBlocked(Exception):
 
 
 class Terminal:
-    """The terminal tools of one agent: the approved plan of the current task, the folder the next
-    command starts in, and what the commands of this conversation printed.
+    """The terminal tools of one agent: the plans of the current task and how their commands ended,
+    the folder the next command starts in, what the commands of this conversation printed, and
+    whether the user allowed terminal commands for this session (terminal_approval "session"; a
+    session is one run of the agent, so that yes outlasts tasks and conversations).
 
     ask: asks the user (questions.ask_console's signature and results), runner: runs one command
     (terminal_run_command's); tests put their own in."""
@@ -546,26 +569,40 @@ class Terminal:
         self._runner = runner
         self.task = ""
         self.cwd = None        # None = the home folder
-        # {"goal", "steps": [{"command", "ended", "output"}], "next": index of the step that runs next,
-        #  "ended": why nothing more of it runs, "how": approved by the "user" or by the "rules",
-        #  "before": [(command, how it ended)] of this task's earlier plans}
+        # The last plan that was allowed to run: {"goal", "steps": [{"command", "ended", "output"}],
+        #  "ended": why not all of it ran (None when it did), "how": allowed by the "user", by the
+        #  "rules", or by the user's yes for the whole "session"}
         self.plan = None
+        self.done = []         # [(command, how it ended)] of this task's plans, in the order they ran
         self.outputs = {}      # number -> TerminalOutput
         self.count = 0
+        self.session_granted = False  # the user said yes to terminal commands for this run of the agent
 
     # ---- the task and the conversation ----
 
     def begin_task(self, task):
         self.task = str(task or "")
         self.plan = None
+        self.done = []
 
     def end_task(self):
-        """An approval lasts for one task: the next one asks again."""
         self.plan = None
+        self.done = []
+
+    def session_mode(self):
+        """True when one yes covers the whole session (terminal_approval "session")."""
+        return terminal_session_mode(self.s)
+
+    def withdraw_session(self):
+        """Take back the user's yes for this session (/terminal off): the next plan asks again.
+        Returns whether there was one."""
+        granted, self.session_granted = self.session_granted, False
+        return granted
 
     def new_conversation(self):
         """Nothing of the old conversation stays: no plan, no folder, and no saved output."""
         self.plan = None
+        self.done = []
         self.cwd = None
         for output in self.outputs.values():
             output.forget()
@@ -575,7 +612,7 @@ class Terminal:
         folder = self.cwd or os.path.expanduser("~")
         return folder if os.path.isdir(folder) else os.getcwd()
 
-    # ---- the three tools ----
+    # ---- the two tools ----
 
     def execute(self, name, args):
         """Run one terminal tool call. Returns (text for the model, whether it did what was asked).
@@ -586,8 +623,6 @@ class Terminal:
         args = args if isinstance(args, dict) else {}
         if name == "terminal_plan":
             return self._plan(args)
-        if name == "terminal_run":
-            return self._run(args)
         if name == "terminal_read":
             return self._read(args)
         return f"Error: unknown terminal tool {name}", False
@@ -600,15 +635,9 @@ class Terminal:
         timeout = TERMINAL_ASK_SECONDS if timeout is None else timeout
         return (self._ask or ask_console)(question, prefill=prefill, timeout=timeout)
 
-    def _earlier(self):
-        plan = self.plan
-        if plan is None:
-            return {"done": [], "pending": []}
-        done = plan["before"] + [(s["command"], s["ended"]) for s in plan["steps"] if s["ended"]]
-        pending = [] if plan["ended"] else [s["command"] for s in plan["steps"][plan["next"]:]]
-        return {"done": done, "pending": pending}
-
     def _plan(self, args):
+        """A plan of commands: checked, allowed (by the user's answer, by their yes for the session,
+        or by the rules) or not, and then carried out at once, step by step."""
         commands = terminal_plan_commands(args.get("commands"))
         if commands is None:
             return "terminal_plan needs commands: a list of shell commands, one per step, each as text.", False
@@ -619,28 +648,29 @@ class Terminal:
             problem = terminal_escalation_message(word) if word else None
         if problem:
             return problem, False
-        earlier = self._earlier()
-        if earlier["pending"] and commands == earlier["pending"]:
-            self._set_plan(goal, commands, self.plan["how"])
-            return ("These commands are already approved and none of them has run yet. Step 1 is: "
-                    f"{one_line(commands[0], 300)}\nCall terminal_run with step=1."), True
         if not self.attended():
-            return self._plan_by_rules(goal, commands)
-        verdict, commands, said = self._ask_about(goal, commands, earlier)
+            return self._plan_by_rules(goal, commands)  # (a yes for the session never counts here)
+        session = self.session_mode()
+        if session and self.session_granted:
+            return self._plan_by_session(goal, commands)
+        verdict, commands, said = self._ask_about(goal, commands, session)
         if verdict == "unattended":
             return self._plan_by_rules(goal, commands)
         if verdict == "approved" or verdict == "changed":
-            self._set_plan(goal, commands, "user")
+            head = "Plan approved by the user" + (", who changed it" if verdict == "changed" else "")
+            if session:
+                self.session_granted = True
+                log_only(f"  terminal commands allowed for this session; plan approved ({len(commands)} commands)")
+                return self._carry_out(head, goal, commands, "session", TERMINAL_SESSION_NOTE)
             log_only(f"  terminal plan approved ({len(commands)} commands)")
-            return self._approved_text("Plan approved by the user" + (", who changed it" if verdict == "changed" else ""),
-                                       commands), True
-        self.plan = None  # a no to the new plan ends the old one too: nothing more runs without a new yes
+            return self._carry_out(head, goal, commands, "user")
+        self.plan = None
         if verdict == "stopped":
             return "Not run: the user stopped the task.", False
         if verdict == "timeout":
             return (f"Nobody answered within {TERMINAL_ASK_SECONDS} s, so the plan is not approved and nothing was "
                     "run. Call answer and tell the user what you wanted to run and why."), False
-        text = "The user did not approve the plan, so nothing was run, and no earlier plan is approved any more."
+        text = "The user did not approve the plan, so nothing was run."
         if said:
             text += " The user said: " + json.dumps(one_line(said, 500), ensure_ascii=False)
         return text + " Do not send the same plan again: change it as the user wants, or call answer.", False
@@ -660,50 +690,96 @@ class Terminal:
         for n, (command, used) in enumerate(covered, 1):
             for line in _terminal_command_lines(f"    {n:>2}. ", command, "   (rule: " + "; ".join(dict.fromkeys(used)) + ")"):
                 print(c("  " + clean(line), "37"), flush=True)
-        self._set_plan(goal, commands, "rules")
-        return self._approved_text("Plan inside the pre-approved rules", commands), True
+        return self._carry_out("Plan inside the pre-approved rules", goal, commands, "rules")
 
-    def _set_plan(self, goal, commands, how):
-        self.plan = {"goal": goal, "steps": [{"command": command, "ended": None, "output": None} for command in commands],
-                     "next": 0, "ended": None, "how": how, "before": self._earlier()["done"]}
-
-    @staticmethod
-    def _approved_text(head, commands):
-        n = len(commands)
-        first = f"{head} ({n} step{'' if n == 1 else 's'}): " + one_line("; ".join(commands), 200)
-        steps = "\n".join(f"{k}. {command}" for k, command in enumerate(commands, 1))
-        return (f"{first}\n{steps}\nNow call terminal_run with step=1. Steps run in order, one per call, and the plan "
-                "stops at the first command that fails.")
-
-    def _show(self, goal, commands, earlier):
+    def _plan_by_session(self, goal, commands):
+        """A plan after the user's yes for this session: shown in full, and it runs without a question."""
+        if STOP.is_set():
+            self.plan = None
+            return "Not run: the user stopped the task.", False
         print()
-        lines = terminal_plan_screen(self.task, goal, commands, self.folder(), earlier)
+        for k, line in enumerate(terminal_session_lines(goal, commands, self.folder())):
+            print(c("  " + clean(line), "1" if k >= 2 else "33"), flush=True)
+        return self._carry_out("Plan accepted (the user allowed terminal commands for this session)", goal, commands,
+                               "session")
+
+    def _carry_out(self, head, goal, commands, how, note=""):
+        """Run the commands of a plan that was allowed, in order, and stop at the first that does not
+        succeed (the folder carries over, so a later command must not run after a failed cd). Returns
+        the result of the terminal_plan call: a first line written here (the notes of the history
+        keep it), then for every step how it ended and what it printed, marked as untrusted text.
+        All of the output is kept; READER_CHUNK characters of it are in the result, shared between
+        the steps, and terminal_read returns the rest."""
+        n = len(commands)
+        self.plan = plan = {"goal": goal, "steps": [{"command": command, "ended": None, "output": None} for command in commands],
+                            "ended": None, "how": how}
+        ran = []  # (the step's output or None when it could not start, notes about it)
+        for k in range(n):
+            output, notes, ok = self._run_step(k)
+            ran.append((output, notes))
+            if not ok:
+                break
+        failed = len(ran) if plan["ended"] else 0
+        ended = f"stopped at step {failed}: {plan['steps'][failed - 1]['ended']}" if failed else "all ran"
+        lines = [UNTRUSTED_TAG_RE.sub("", f"{head} ({n} step{'' if n == 1 else 's'}, {ended}): "
+                                          + one_line("; ".join(commands), 200))]
+        shares = iter(terminal_inline_shares([output.chars for output, _ in ran if output is not None], READER_CHUNK))
+        for k, (output, notes) in enumerate(ran):
+            if output is None:
+                lines += notes
+                continue
+            share = next(shares)
+            if share >= output.chars:
+                lines.append(self._part(output, 0, output.chars, notes))
+            elif plan["ended"] and k == len(ran) - 1:
+                # A command that failed usually says why at its end.
+                lines.append(self._part(output, output.chars - share, output.chars, [
+                    f"Only the end of output {output.number} is shown. For its start, call terminal_read with "
+                    f"output={output.number} and start=0."] + notes))
+            else:
+                lines.append(self._part(output, 0, share, notes))
+        if failed:
+            rest = "" if failed == n else (f" Step {n} was not run." if failed == n - 1
+                                           else f" Steps {failed + 1} to {n} were not run.")
+            lines.append(f"The plan stopped at step {failed}, which did not succeed.{rest} To go on, call terminal_plan "
+                         "with the commands still to run, or call answer.")
+        else:
+            lines.append("The command succeeded." if n == 1 else f"All {n} steps succeeded.")
+        if note:
+            lines.append(note)
+        return "\n".join(lines), not failed
+
+    def _show(self, goal, commands, session=False):
+        print()
+        lines = terminal_plan_screen(self.task, goal, commands, self.folder(), self.done, session)
         for k, line in enumerate(lines):
-            command = 3 <= k < len(lines) - 2
+            command = 3 <= k < len(lines) - (3 if session else 2)
             print(c("  " + clean(line), "1" if command else "33"), flush=True)
 
-    def _ask_about(self, goal, commands, earlier):
+    def _ask_about(self, goal, commands, session=False):
         """Show the plan and ask. Returns (verdict, the commands as they now are, what the user said):
-        approved, changed (approved after the user edited it), denied, timeout, stopped or unattended."""
+        approved, changed (approved after the user edited it), denied, timeout, stopped or unattended.
+        session: the question is whether terminal commands may run for the rest of this session."""
         commands = list(commands)
         changed = False
         show = True
         for _ in range(TERMINAL_ASK_ROUNDS):
             tagged = any(terminal_risk_tags(command) for command in commands)
             if show:
-                self._show(goal, commands, earlier)
+                self._show(goal, commands, session)
             show = True
             n = len(commands)
-            what = "it" if n == 1 else f"these {n} commands" if earlier["done"] or earlier["pending"] else "them"
-            text, how = self._question(f"Run {what}? " + ("[yes/N/e = edit] (type the whole word yes)" if tagged
-                                                         else "[y/N/e = edit]"))
+            what = "it" if n == 1 else f"these {n} commands" if self.done else "them"
+            text, how = self._question((TERMINAL_SESSION_QUESTION if session else f"Run {what}?")
+                                       + (" [yes/N/e = edit] (type the whole word yes)" if tagged else " [y/N/e = edit]"))
             if how in ("unattended", "stopped", "timeout"):
                 return how, commands, None
             word = (text or "").strip().lower()
             if how == "answered" and (word == "yes" or (word == "y" and not tagged)):
                 return ("changed" if changed else "approved"), commands, None
             if how == "answered" and word == "y":
-                warn("Some of these commands are marked in brackets. Type the whole word yes to run them.")
+                warn("Some of these commands are marked in brackets. Type the whole word yes to "
+                     + ("allow terminal commands." if session else "run them."))
                 show = False
                 continue
             if how == "answered" and word in ("e", "edit"):
@@ -760,51 +836,30 @@ class Terminal:
             return None, how
         return edited, how
 
-    def _run(self, args):
+    def _run_step(self, k):
+        """Run step k (from 0) of the plan. Returns (its output, or None when it could not start;
+        notes for the model about it; whether it succeeded)."""
         plan = self.plan
-        if plan is None:
-            return ("There is no approved plan. Call terminal_plan first with the commands you intend to run; "
-                    "terminal_run only runs steps of a plan the user approved."), False
-        steps, k = plan["steps"], plan["next"]
-        if plan["ended"]:
-            return (f"The plan ended: {plan['ended']}. Nothing more of it runs. To run more commands, call "
-                    "terminal_plan with a new plan."), False
-        if k >= len(steps):
-            return ("Every step of the approved plan has run. To run more commands, call terminal_plan with a new "
-                    "plan."), False
-        try:
-            step = int(float(args.get("step")))
-        except (TypeError, ValueError, OverflowError):
-            return f"terminal_run needs step: the number of the step to run. The next step is {k + 1}.", False
-        if step != k + 1:
-            if 1 <= step <= k:
-                return (f"Step {step} already ran (output {steps[step - 1]['output']}); terminal_read returns what it "
-                        f"printed. Each step runs once, in order: the next is step {k + 1}. To run a command again, "
-                        "call terminal_plan with a new plan."), False
-            if not 1 <= step <= len(steps):
-                return (f"The approved plan has {len(steps)} step{'' if len(steps) == 1 else 's'}; the next is step "
-                        f"{k + 1}. To run something else, call terminal_plan with the revised plan."), False
-            return f"Steps run in order: the next is step {k + 1}, not step {step}.", False
-        command = steps[k]["command"]
-        given = args.get("command")
-        if given is not None and str(given).strip() != command.strip():
-            return (f"Step {step} of the approved plan is: {command}\nTo run something else, call terminal_plan with "
-                    "the revised plan."), False
-        if plan["how"] == "rules":
-            # Checked once more at the moment it runs (the plan was only ever approved by the rules).
-            used, why = terminal_command_rules(command, self.rules)
-            if used is None:
-                self.plan = None
-                raise TerminalBlocked([(command, why)])
+        steps = plan["steps"]
+        step, command = k + 1, steps[k]["command"]
+
+        def not_run(why):
+            steps[k]["ended"] = "not run"
+            plan["ended"] = f"step {step} was not run"
+            self.done.append((command, "not run"))
+            return None, [f"Step {step} was not run: {why}"], False
+
+        if STOP.is_set():
+            return not_run("the user stopped the task.")
         try:
             output = self._new_output()
         except OSError as e:
-            return f"Not run: the command's output could not be kept on this PC ({first_line(e)}).", False
+            return not_run(f"the command's output could not be kept on this PC ({first_line(e)}).")
         if _terminal_disk_low(output.path.parent):
             output.forget()
             del self.outputs[output.number]
-            return ("Not run: this PC's disk has less than 1 GiB free, and everything a command prints is kept. "
-                    "Call answer and tell the user."), False
+            return not_run("this PC's disk has less than 1 GiB free, and everything a command prints is kept. "
+                           "Call answer and tell the user.")
         label = f"step {step} of {len(steps)}"
         output.header = UNTRUSTED_TAG_RE.sub("", f"Output {output.number} ({label}, not finished) of: {one_line(command, 150)}")
         for line in _terminal_command_lines(f"    runs:   {label}: ", command):
@@ -814,14 +869,20 @@ class Terminal:
             timeout = float(self.s.get("terminal_timeout_seconds") or 0)
         except (TypeError, ValueError):
             timeout = 0.0
-        result = (self._runner or terminal_run_command)(command, folder, output, timeout=timeout, label=label)
-        output.close()
+        try:
+            result = (self._runner or terminal_run_command)(command, folder, output, timeout=timeout, label=label)
+        except Exception:
+            steps[k]["ended"], steps[k]["output"] = "not started", output.number
+            plan["ended"] = f"step {step} failed (not started)"
+            self.done.append((command, "not started"))
+            raise
+        finally:
+            output.close()
         if result.get("cwd"):
             self.cwd = result["cwd"]
         steps[k]["ended"], steps[k]["output"] = result["state"], output.number
-        if result["ok"]:
-            plan["next"] = k + 1
-        else:
+        self.done.append((command, result["state"]))
+        if not result["ok"]:
             plan["ended"] = f"step {step} failed ({result['state']})"
         header = (f"Output {output.number} ({label}, {result['state']}, {result['seconds']:.1f} s, {output.chars} "
                   f"characters) of: {one_line(command, 150)}")
@@ -832,20 +893,13 @@ class Terminal:
         notes = []
         if output.not_text:
             notes.append(f"{output.not_text} character{'' if output.not_text == 1 else 's'} of the output were not text "
-                         "and were left out or are shown as �.")
+                         "and were left out or are shown as \ufffd.")
         if result.get("background"):
             notes.append("A background process the command started is still running; it is ended when GhostAgent "
                          "closes.")
         if self.cwd and self.cwd != folder:
             notes.append(f"The next command starts in the folder {self.cwd}.")
-        if not result["ok"]:
-            notes.append(f"The plan stops here, because step {step} did not succeed: the remaining steps will not "
-                         "run. To go on, call terminal_plan with a revised plan, or call answer.")
-        elif plan["next"] >= len(steps):
-            notes.append("That was the last step of the plan.")
-        else:
-            notes.append(f"Next: terminal_run with step={plan['next'] + 1}.")
-        return self._part(output, None, None, notes), bool(result["ok"])
+        return output, notes, bool(result["ok"])
 
     def _new_output(self):
         folder = keep_private(terminal_output_dir())

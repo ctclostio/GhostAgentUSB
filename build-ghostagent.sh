@@ -8,7 +8,7 @@
 #           --model-from /media/old/GhostAgent/models   take the model from an older copy instead of downloading
 #           --skip-model                            everything except the model
 #           --skip-chromium                         no portable Chromium (bundled browser mode)
-#           --llama-tag b12359                      llama.cpp v1.0.0 instead of b11669 (run again to switch back)
+#           --llama-tag b11669                      the Windows build's llama.cpp instead of b12977 (run again to switch back)
 #           --keep-downloads                        keep the archives in ~/.cache/GhostAgent-build
 #           --proxy http://host:port                download through this proxy
 #           --dry-run                               only list what would be downloaded

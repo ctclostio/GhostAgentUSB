@@ -8,9 +8,10 @@ import uuid
 from datetime import datetime
 
 from .console import (LiveLine, c, clean, console_only, first_line, line_editing, one_line, read_edited_line,
-                      remember_line, set_console_title)
+                      remember_line, set_console_title, warn)
 from .history import (answer_open_calls, count_images, drop_oldest_steps, image_chunks, old_result_steps,
                       shorten_old_results, trim_images, unique_call_ids)
+from .linuxsys import LinuxGpuWatch
 from .modelclient import StepCancelled, step_status_hint, stream_chat
 from .pagehelpers import CHECKIN_ALERT, with_alert
 from .preflight import context_size, model_alias, preserves_reasoning, takes_reasoning_effort
@@ -51,8 +52,8 @@ MAX_FAILED_REPLIES = 3
 SKIPPED_AFTER_CHANGE = "Skipped: the page changed after an earlier call in this step."
 SKIPPED_AFTER_FAILURE = "Skipped: an earlier call in this step did not succeed."
 SKIPPED_AFTER_ANSWER = "Skipped: the task ended with the answer."
-SKIPPED_AFTER_PLAN = ("Skipped: the user was asked about the plan first, and may have changed it. Read the result of "
-                      "terminal_plan, then call terminal_run.")
+SKIPPED_AFTER_PLAN = ("Skipped: the commands of terminal_plan came first, and the user may have changed them. Read "
+                      "the result of terminal_plan, then go on.")
 SKIPPED_AFTER_BLOCK = "Skipped: the task ended, because a terminal command was outside the pre-approved rules."
 NOT_RUN_STOPPED = "Not run: the user stopped the task."
 ANSWER_DELIVERED = "Answer delivered to the user."
@@ -80,6 +81,10 @@ class Agent:
         # The terminal tools (Linux only, setting "terminal"); None when the model is not offered them.
         self.terminal = Terminal(settings) if terminal_offered(settings) else None
         self.terminal_only = False  # every call of the last step was a terminal tool: no new screenshot
+        # Linux, and a model server this agent started on this PC: says once when an NVIDIA GPU is
+        # stuck in a low-power state (it does nothing anywhere else).
+        self.gpu_watch = LinuxGpuWatch()
+        self.gpu_watch.active = self.gpu_watch.active and getattr(server, "proc", None) is not None
         # The last task: task_id, steps, outcome (answer|error|cancelled|max_steps), wall_s, and the
         # outcome the model gave with its answer (tool_schema "h"), if any.
         self.last = None
@@ -163,7 +168,7 @@ class Agent:
                 except Exception:
                     pass
             if self.terminal is not None:
-                self.terminal.end_task()  # an approved plan ends with its task
+                self.terminal.end_task()  # what its plans ran belongs to the task
 
     def _location(self):
         where = getattr(self.browser, "location", None)
@@ -278,9 +283,11 @@ class Agent:
                         status["phase"] = "thinking" if kind == "reasoning" else "acting"
                     live.show(f"step {step}: {status['phase']} ... {time.time() - t0:4.0f}s  {status['tokens']} tok{hint}")
 
+                self.gpu_watch.request_begins()
                 try:
                     msg = stream_chat(self.server.base, body, on_event, api_key=getattr(self.server, "api_key", None))
                 finally:
+                    self.gpu_watch.request_ends()
                     live.clear(70 + len(hint))
                     rec["t_model"] = round(time.time() - t0, 3)
                 dt = time.time() - t0
@@ -299,6 +306,9 @@ class Agent:
                 gen = timings.get("predicted_per_second")
                 speed = f", {gen:.0f} tok/s" if gen else ""
                 print(c(f"  step {step}  ({dt:.0f}s{speed})", "90"))
+                slow_gpu = self.gpu_watch.step_done(gen, timings.get("predicted_n"))
+                if slow_gpu:
+                    warn(slow_gpu)
                 # Everything the model writes is cleaned before it is printed: it can repeat a
                 # page's text, escape sequences included (see clean).
                 if msg["reasoning"]:
@@ -439,9 +449,12 @@ HELP = """  Type a task in plain English and press Enter, for example:
              /copy  copy the last answer to the clipboard
              /forget-pc  remove what GhostAgent keeps on this PC (model copy, browser cache, screenshots)"""
 # One more line of help where the terminal tools are offered (tools.terminal_offered).
-TERMINAL_HELP = """  The agent can also run commands in a terminal, as you and never as root: it shows you the whole
-  plan first and runs nothing before you type y (or yes). Set "terminal" to false in settings.json
-  to switch that off."""
+TERMINAL_HELP = """  The agent can also run commands in a terminal, as you and never as root. The first time, it shows
+  you its plan and asks; nothing runs before you type y (or yes), and then the whole plan runs. That
+  yes covers every later terminal command until you close GhostAgent, without further questions: each
+  command is shown as it runs, and Ctrl+C stops it.   /terminal off  makes the agent ask again
+  In settings.json, "terminal_approval": "plan" makes it ask about every plan, and "terminal": false
+  switches the terminal off."""
 
 # What the agent shows inside a web page. Never the task or the answer: the site's own scripts can
 # read anything drawn into its page.

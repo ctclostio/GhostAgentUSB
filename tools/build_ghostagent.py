@@ -23,9 +23,10 @@ compare its size and modification time with models/.verified.
 Options (the same ones as the Windows build, in GNU form):
   --profile NAME       which model to set up: fast (the default in tools/profiles.json), fast-q8,
                        accurate (non-commercial license) or all
-  --llama-tag TAG      the llama.cpp release to install: b11669 (default), b12359 (v1.0.0) or
-                       b12977 (the v1.1.1 nightly). Run the build again with another tag to switch;
-                       only the llama.cpp folders are replaced.
+  --llama-tag TAG      the llama.cpp release to install: b12977 (the v1.1.1 nightly; the default on
+                       Linux), b12359 (v1.0.0) or b11669 (the Windows build's default). Run the
+                       build again with another tag to switch; only the llama.cpp folders are
+                       replaced.
   --model-from DIR     a folder that already holds the model files. A file there is hard-linked
                        when it is on the same drive (instant), otherwise copied, then checked.
   --move-model         with --model-from on the same drive: move the files instead of linking them
@@ -66,7 +67,9 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 REPO = "ctclostio/GhostAgentUSB"
-DEFAULT_LLAMA_TAG = "b11669"
+# The default on Linux only (the Windows build stays on b11669): measured here on 2026-12-07 with
+# Holo4, 12 of 12 benchmark tasks on both, and 3.1 s instead of 3.9 s of prompt time per step.
+DEFAULT_LLAMA_TAG = "b12977"
 # The four folders under linux/bin, in the order the agent tries them (BACKENDS in the agent).
 LLAMA_BACKENDS = ("cuda13", "cuda12", "vulkan", "cpu")
 # Rough size of each unpacked backend (MB), for the free-space check.

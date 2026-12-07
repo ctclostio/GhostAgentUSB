@@ -538,6 +538,11 @@ class LlamaServer:
             # is how H Company serves it, so the server's default (preserve) stays for dense models.
             # With preserve_reasoning on, the server's default is what the agent needs.
             groups.append(("--no-reasoning-preserve", []))
+        budget = int(s.get("thinking_budget_tokens", -1))
+        if budget >= 0:
+            # A cap on the thinking of every step (the thinking_budget_tokens setting). Its default, -1,
+            # passes nothing: the command line is then what it was before the setting existed.
+            groups.append(("--reasoning-budget", [budget]))
         groups += [
             ("--load-mode", ["none"]),
             ("--image-min-tokens", [MIN_IMAGE_TILES]),

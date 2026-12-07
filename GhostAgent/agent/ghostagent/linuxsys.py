@@ -15,6 +15,7 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 IS_LINUX = sys.platform.startswith("linux")
@@ -890,3 +891,183 @@ class LinuxKeys:
             self._depth -= 1
             if self._depth == 0:
                 self._restore()
+
+
+# --------------------------------------------------------------------------------------------
+# What the terminal tools run on: the shell, and the name of the system (the model is told both)
+# --------------------------------------------------------------------------------------------
+
+LINUX_SHELLS = ("/bin/bash", "/usr/bin/bash")
+LINUX_OS_RELEASE_FILES = ("/etc/os-release", "/usr/lib/os-release")
+_LINUX_NAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9 ._+/()-]+")
+
+
+def linux_shell(shells=None):
+    """The shell that runs the terminal tools' commands: bash (the first of `shells` that can be run,
+    else one on the PATH), else /bin/sh. Never the user's own $SHELL: its language could differ from
+    what the model writes and from what the rules can read."""
+    for path in LINUX_SHELLS if shells is None else shells:
+        if os.access(path, os.X_OK):
+            return path
+    return shutil.which("bash") or "/bin/sh"
+
+
+def linux_distribution(paths=None):
+    """The distribution's name and version as os-release gives them (PRETTY_NAME, else NAME, with
+    VERSION_ID or VERSION when the name does not hold it), or "" when no such file can be read.
+    Only letters, digits, spaces and . _ + / ( ) - are kept, and at most 60 characters: the text goes
+    into the model's prompt. Nothing about the user or the PC's name is read."""
+    for path in LINUX_OS_RELEASE_FILES if paths is None else paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(65536)
+        except OSError:
+            continue
+        found = {}
+        for line in text.splitlines():
+            key, eq, value = line.strip().partition("=")
+            if not eq or key not in ("PRETTY_NAME", "NAME", "VERSION_ID", "VERSION"):
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            value = re.sub(r"\\(.)", r"\1", value)  # os-release escapes " $ ` and \ with a backslash
+            found[key] = " ".join(_LINUX_NAME_UNSAFE_RE.sub(" ", value).split())
+        name = found.get("PRETTY_NAME") or found.get("NAME") or ""
+        version = found.get("VERSION_ID") or found.get("VERSION") or ""
+        if name and version and version not in name:
+            name += " " + version
+        return name[:60].strip()
+    return ""
+
+
+# --------------------------------------------------------------------------------------------
+# An NVIDIA GPU stuck in a low-power state. Seen after suspend and resume: the card stays at 180 MHz
+# of 3090 MHz under full load and the model writes 7 tokens a second instead of 37. The driver's
+# "software power cap" bit is set then, but it is set on an idle card too, so it is not used. What
+# counts is the clock while the card is busy, so nvidia-smi is asked while the model is working,
+# and only after a step that was slow.
+# --------------------------------------------------------------------------------------------
+
+LINUX_GPU_SLOW_TOKENS_PER_SECOND = 12.0   # a step that wrote slower than this is worth a look at the GPU
+LINUX_GPU_SLOW_MIN_TOKENS = 16            # ... when it wrote at least this much (a few tokens give no speed)
+LINUX_GPU_BUSY_PERCENT = 50               # the GPU counts as busy from this utilisation on
+LINUX_GPU_LOW_CLOCK_SHARE = 0.25          # ... and as held down when its clock is below this share of its highest
+LINUX_GPU_LOOK_AFTER_SECONDS = 2.0        # how far into a request the GPU is looked at
+LINUX_GPU_LOOKS = 3                       # looks at a busy GPU that find nothing wrong before the watch gives up
+LINUX_GPU_QUERY = "clocks.current.graphics,clocks.max.graphics,utilization.gpu"
+
+
+def linux_nvidia_clocks(text):
+    """[(graphics clock in MHz, its highest in MHz, utilisation in percent)] from the output of
+    nvidia-smi --query-gpu=LINUX_GPU_QUERY --format=csv,noheader,nounits: one entry per GPU whose
+    three values are numbers. A GPU that reports [N/A] for any of them is left out."""
+    found = []
+    for line in str(text or "").splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != 3:
+            continue
+        try:
+            clock, highest, busy = (float(re.sub(r"\s*(MHz|%)$", "", p)) for p in parts)
+        except ValueError:
+            continue
+        if clock >= 0 and highest > 0 and 0 <= busy <= 100:
+            found.append((clock, highest, busy))
+    return found
+
+
+def linux_nvidia_held_down(clocks):
+    """The (clock, highest, utilisation) of a GPU that is busy and yet runs far below its highest
+    clock, or None."""
+    for clock, highest, busy in clocks:
+        if busy >= LINUX_GPU_BUSY_PERCENT and clock < highest * LINUX_GPU_LOW_CLOCK_SHARE:
+            return clock, highest, busy
+    return None
+
+
+def linux_nvidia_query():
+    """What nvidia-smi says about the GPUs' clocks right now, as text, or "" (no nvidia-smi, an
+    error, no answer within 10 seconds). Only reads what the driver reports."""
+    exe = shutil.which("nvidia-smi") if IS_LINUX else None
+    if not exe:
+        return ""
+    try:
+        out = subprocess.run([exe, "--query-gpu=" + LINUX_GPU_QUERY, "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ""
+    return out.stdout or "" if out.returncode == 0 else ""
+
+
+class LinuxGpuWatch:
+    """Notices an NVIDIA GPU that is stuck in a low-power state, once per run and never as an error.
+    The agent tells it how fast each step wrote (step_done); after a slow one it looks at the GPU
+    during the next request (request_begins, request_ends), when the card is busy, and step_done then
+    returns the warning. Off Linux, without nvidia-smi and with values that are not numbers it never
+    says anything.
+
+    query: returns nvidia-smi's text (tests put their own in); delay: seconds into a request."""
+
+    def __init__(self, query=None, delay=None):
+        self._query = query or linux_nvidia_query
+        self._delay = LINUX_GPU_LOOK_AFTER_SECONDS if delay is None else delay
+        self.active = IS_LINUX and (query is not None or shutil.which("nvidia-smi") is not None)
+        self.slow = None        # the speed of the slow step that made the watch look
+        self.looks = 0          # looks that found a busy GPU at a normal clock
+        self.found = None       # (clock, highest, utilisation) of a GPU that is held down
+        self.warned = False
+        self._cancel = self._looking = self._thread = None
+
+    def _look(self, cancel, looking):
+        if cancel.wait(self._delay):
+            return  # the request ended first: an idle GPU says nothing
+        looking.set()
+        try:
+            clocks = linux_nvidia_clocks(self._query())
+        except Exception:
+            clocks = []
+        if cancel.is_set():
+            return
+        held = linux_nvidia_held_down(clocks)
+        if held:
+            self.found = held
+        elif any(busy >= LINUX_GPU_BUSY_PERCENT for _, _, busy in clocks):
+            self.looks += 1
+
+    def request_begins(self):
+        """The model starts on a request: after a slow step, look at the GPU a little later."""
+        if not self.active or self.warned or self.slow is None or self.found or self.looks >= LINUX_GPU_LOOKS:
+            return
+        self._cancel, self._looking = threading.Event(), threading.Event()
+        self._thread = threading.Thread(target=self._look, args=(self._cancel, self._looking), daemon=True)
+        self._thread.start()
+
+    def request_ends(self):
+        """The request is over: a look that has not begun is dropped (the GPU is idle again), one that
+        is under way is waited for (nvidia-smi answers within a fraction of a second)."""
+        thread, cancel, looking = self._thread, self._cancel, self._looking
+        self._thread = self._cancel = self._looking = None
+        if thread is None:
+            return
+        if looking.is_set():
+            thread.join(12)
+        cancel.set()
+
+    def step_done(self, tokens_per_second, tokens):
+        """Called with the speed of a step that just ended. Returns the warning to show, once, or None."""
+        if not self.active or self.warned:
+            return None
+        try:
+            speed, count = float(tokens_per_second or 0), int(tokens or 0)
+        except (TypeError, ValueError):
+            return None
+        if self.found and self.slow is not None:
+            self.warned = True
+            clock, highest, _ = self.found
+            return (f"The NVIDIA GPU seems to be stuck in a low-power state: it runs at {clock:.0f} MHz of {highest:.0f} "
+                    f"MHz while it is busy, and the model wrote only {self.slow:.0f} tokens per second. This often "
+                    "happens after the PC was asleep; restarting the PC usually fixes it.")
+        if self.slow is None and 0 < speed < LINUX_GPU_SLOW_TOKENS_PER_SECOND and count >= LINUX_GPU_SLOW_MIN_TOKENS:
+            self.slow = speed
+        return None
