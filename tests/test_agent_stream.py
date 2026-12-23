@@ -85,6 +85,39 @@ class StreamErrorTests(unittest.TestCase):
             chat(f"http://127.0.0.1:{httpd.server_address[1]}")
         self.assertEqual(str(cm.exception), "The model server sent an unreadable reply: {not json at all")
 
+    def test_ctrl_c_cuts_a_reply_that_says_connection_close(self):
+        """http.client lets go of its socket once such a reply starts; the cancel must still reach it, or
+        the server goes on generating a reply nobody reads."""
+        cut = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                chunk = json.dumps({"choices": [{"index": 0, "delta": {"content": "word "}}]})
+                try:
+                    for _ in range(100):
+                        self.wfile.write(f"data: {chunk}\n\n".encode())
+                        time.sleep(0.05)
+                except OSError:
+                    cut.set()
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        with self.assertRaises(AGENT.StepCancelled):
+            AGENT.stream_chat(f"http://127.0.0.1:{httpd.server_address[1]}", BODY, lambda k, v: AGENT.STOP.set())
+        self.assertTrue(cut.wait(2))
+
     def test_finish_reason_and_progress(self):
         fake = helpers.start_fake_llama(self, script=[
             {"reasoning": "Looking.", "tool_calls": [{"name": "answer", "arguments": {"content": "hi"}}]},
