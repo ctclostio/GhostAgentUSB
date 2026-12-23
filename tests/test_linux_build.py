@@ -262,6 +262,40 @@ class DownloadTests(BuildCase):
         self.assertIn(sha256(b"tampered"), str(cm.exception))
         self.assertEqual(list(self.b.CACHE.iterdir()), [])
 
+    def test_a_stalled_download_keeps_what_it_fetched(self):
+        # curl's own --retry empties the file again after a stall and starts over, so 15 GB of a
+        # model could be lost at once. The build's loop resumes from the bytes on disk instead.
+        data = os.urandom(600000)
+        released = threading.Event()
+        self.addCleanup(released.set)
+
+        srv = FileServer(self, {"/a.bin": data})
+        plain = srv.httpd.RequestHandlerClass.do_GET
+
+        def do_GET(handler):
+            if handler.headers.get("Range"):
+                return plain(handler)
+            srv.requests.append((handler.path, None))
+            handler.send_response(200)
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data[:200000])
+            handler.wfile.flush()
+            released.wait(30)
+
+        srv.httpd.RequestHandlerClass.do_GET = do_GET
+        # The build's own curl arguments, with a stall noticed after 1 second instead of 60.
+        curl = self.tmp / "curl"
+        curl.write_text('#!/bin/sh\nfor a do shift; [ "$a" = 60 ] && a=1; set -- "$@" "$a"; done\n'
+                        f'exec "{shutil.which("curl")}" "$@"\n', encoding="ascii")
+        curl.chmod(0o755)
+        self.b.CURL = str(curl)
+        dest = self.b.CACHE / "a.bin"
+        self.b.get_download(self.pin("a.bin", data, srv.base + "/a.bin"), dest)
+        self.assertEqual(dest.read_bytes(), data)
+        self.assertEqual(srv.requests, [("/a.bin", None), ("/a.bin", "bytes=200000-")])
+        self.assertNotIn("'--retry'", WINDOWS_BUILD.read_text(encoding="ascii"))
+
     def test_second_mirror_is_tried_after_a_404(self):
         data = b"mirror data"
         srv = FileServer(self, {"/good/a.bin": data})

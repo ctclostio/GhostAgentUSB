@@ -397,9 +397,10 @@ function Test-ProxyEnv {
 }
 
 # Downloads $Urls (mirrors, tried in order) to $Part, resuming whatever is already in $Part. curl's
-# own --retry does not cover a dropped connection, and it can throw away the bytes of a failed try,
-# so this loop restarts curl itself up to 30 times with a growing pause; each try resumes (-C -)
-# from the bytes on disk. A connection slower than 100 KB/s for a minute is dropped and resumed.
+# own --retry is not used: it does not cover a dropped connection, and after a stall it throws away
+# everything that try had fetched. This loop restarts curl itself up to 30 times with a growing
+# pause instead; each try resumes (-C -) from the bytes on disk. A connection slower than 100 KB/s
+# for a minute is dropped and resumed.
 function Invoke-ResumableDownload([string[]]$Urls, [string]$Part, [int64]$Size, [string]$Label) {
     $maxTries = 30
     $wait = 5
@@ -413,7 +414,7 @@ function Invoke-ResumableDownload([string[]]$Urls, [string]$Part, [int64]$Size, 
         if ($have -gt 0) { Note "resuming $Label at $(Format-Size $have) (try $try of $maxTries)" }
         elseif ($try -gt 1) { Note "downloading $Label again (try $try of $maxTries)" }
         $curlArgs = @('-q', '-L', '--fail', '--proto', '=https', '--proto-redir', '=https', '-C', '-',
-                      '--retry', '3', '--speed-limit', '102400', '--speed-time', '60', '--connect-timeout', '30',
+                      '--speed-limit', '102400', '--speed-time', '60', '--connect-timeout', '30',
                       '--ssl-revoke-best-effort', '-w', '%{http_code}', '-o', $Part) + $CurlProxyArgs + @($url)
         $out = & $Curl @curlArgs
         $rc = $LASTEXITCODE

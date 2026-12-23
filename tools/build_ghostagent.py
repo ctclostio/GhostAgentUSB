@@ -413,9 +413,10 @@ def _unlink(path):
 
 def resumable_download(urls, part, size, label):
     """Downloads urls (mirrors, tried in order) to part, resuming whatever is already in part. curl's
-    own --retry does not cover a dropped connection, and it can throw away the bytes of a failed try,
-    so this loop restarts curl itself up to 30 times with a growing pause; each try resumes (-C -)
-    from the bytes on disk. A connection slower than 100 KB/s for a minute is dropped and resumed."""
+    own --retry is not used: it does not cover a dropped connection, and after a stall it throws away
+    everything that try had fetched. This loop restarts curl itself up to 30 times with a growing
+    pause instead; each try resumes (-C -) from the bytes on disk. A connection slower than 100 KB/s
+    for a minute is dropped and resumed."""
     max_tries = 30
     wait = RETRY_WAIT
     mirror = 0
@@ -432,7 +433,7 @@ def resumable_download(urls, part, size, label):
         elif attempt > 1:
             note(f"downloading {label} again (try {attempt} of {max_tries})")
         args = [CURL, "-q", "-L", "--fail", "--proto", DOWNLOAD_PROTOCOLS, "--proto-redir", DOWNLOAD_PROTOCOLS, "-C", "-",
-                "--retry", "3", "--speed-limit", "102400", "--speed-time", "60", "--connect-timeout", "30",
+                "--speed-limit", "102400", "--speed-time", "60", "--connect-timeout", "30",
                 "-w", "%{http_code}", "-o", str(part)] + CURL_PROXY_ARGS + [url]
         if not sys.stderr.isatty():
             args[2:2] = ["-sS"]  # no progress meter into a log file or a pipe; errors still show
