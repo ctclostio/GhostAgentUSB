@@ -120,6 +120,24 @@ class SelectReviewTests(SiteBrowserCase):
         self.assertIn('Selected "Blue".', result)
         self.assertEqual(b.page.evaluate("document.getElementById('s').selectedOptions[0].text"), "Blue")
 
+    def test_a_dropdown_in_a_shadow_root(self):
+        b = self.start("/fixtures/long.html")
+        self.add(b, "<select id=s><option>Small<option>Large</select>", shadow=True)
+        point = self.at(b, "#s")  # (Playwright's selectors look into open shadow roots)
+        self.assertIn("Its options are: Small (selected) | Large", self.act(b, "click_web", element="size", **point))
+        self.assertIn('Selected "Large".', self.act(b, "select_option", element="size", option="Large", **point))
+        self.assertEqual(b.page.locator("#s").input_value(), "Large")
+
+    def test_a_risky_button_in_a_frame_in_a_shadow_root(self):
+        b = self.start("/fixtures/long.html")
+        self.add(b, "<iframe id=f srcdoc='<button style=\"width:200px;height:60px\">Delete account</button>'></iframe>",
+                 shadow=True)
+        b.page.wait_for_timeout(300)
+        box = b.page.locator("#f").bounding_box()
+        result = self.act(b, "click_web", element="button", x=round((box["x"] + 60) / b.w * 1000),
+                          y=round((box["y"] + 40) / b.h * 1000))
+        self.assertIn(AGENT.RISKY_REFUSAL, result)
+
 
 class ReaderReviewTests(SiteBrowserCase):
     def test_display_contents_wrappers_are_read(self):

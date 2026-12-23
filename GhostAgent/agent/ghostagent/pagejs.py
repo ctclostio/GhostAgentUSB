@@ -176,33 +176,7 @@ METRICS_JS = r"""() => {
           sw: se ? se.scrollWidth : innerWidth, sh: se ? se.scrollHeight : innerHeight};
 }"""
 
-SELECT_JS = """([x, y, wanted]) => {
-  let el = document.elementFromPoint(x, y);
-  if (el && el.tagName === 'LABEL' && el.control) el = el.control;
-  while (el && el.tagName !== 'SELECT') el = el.parentElement;
-  if (!el) return {ok: false, msg: 'No <select> dropdown at that point.'};
-  const w = wanted.trim().toLowerCase();
-  const opts = Array.from(el.options);
-  const hit = opts.find(o => o.text.trim().toLowerCase() === w)
-           || opts.find(o => o.value.toLowerCase() === w)
-           || opts.find(o => o.text.trim().toLowerCase().includes(w));
-  if (!hit) return {ok: false, msg: 'Option not found. Options: ' + opts.map(o => o.text.trim()).slice(0, 40).join(' | ')};
-  el.selectedIndex = hit.index;  // not el.value: several options can have the same value
-  el.dispatchEvent(new Event('input', {bubbles: true}));
-  el.dispatchEvent(new Event('change', {bubbles: true}));
-  return {ok: true, msg: 'Selected "' + hit.text.trim() + '".'};
-}"""
-
-
-SELECT_OPTIONS_JS = """([x, y]) => {
-  let el = document.elementFromPoint(x, y);
-  if (el && el.tagName === 'LABEL' && el.control) el = el.control;
-  while (el && el.tagName !== 'SELECT') el = el.parentElement;
-  if (!el || el.multiple) return null;
-  return Array.from(el.options).slice(0, 60).map(o => o.text.trim() + (o.selected ? ' (selected)' : ''));
-}"""
-
-# Shared by the checks below: the element at a point (through open shadow roots, and from a label to
+# Shared by the scripts below: the element at a point (through open shadow roots, and from a label to
 # its field), the next element up (leaving a shadow root through its host), and whether a field is
 # for a password or a one-time code.
 _ELEMENT_JS = """
@@ -224,6 +198,36 @@ _ELEMENT_JS = """
     return ac.includes('current-password') || ac.includes('new-password') || ac.includes('one-time-code');
   };
 """
+
+SELECT_JS = "([x, y, wanted]) => {" + _ELEMENT_JS + """
+  let el = deepAt(x, y);
+  while (el && el.tagName !== 'SELECT') el = up(el);
+  if (!el) return {ok: false, msg: 'No <select> dropdown at that point.'};
+  const w = wanted.trim().toLowerCase();
+  const opts = Array.from(el.options);
+  const hit = opts.find(o => o.text.trim().toLowerCase() === w)
+           || opts.find(o => o.value.toLowerCase() === w)
+           || opts.find(o => o.text.trim().toLowerCase().includes(w));
+  if (!hit) return {ok: false, msg: 'Option not found. Options: ' + opts.map(o => o.text.trim()).slice(0, 40).join(' | ')};
+  el.selectedIndex = hit.index;  // not el.value: several options can have the same value
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return {ok: true, msg: 'Selected "' + hit.text.trim() + '".'};
+}"""
+
+
+SELECT_OPTIONS_JS = "([x, y]) => {" + _ELEMENT_JS + """
+  let el = deepAt(x, y);
+  while (el && el.tagName !== 'SELECT') el = up(el);
+  if (!el || el.multiple) return null;
+  return Array.from(el.options).slice(0, 60).map(o => o.text.trim() + (o.selected ? ' (selected)' : ''));
+}"""
+
+# The frame element (iframe or frame) at a point, or null.
+FRAME_AT_JS = "([x, y]) => {" + _ELEMENT_JS + """
+  const e = deepAt(x, y);
+  return e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME') ? e : null;
+}"""
 
 # The words on a button or link (clickable: the element or the closest clickable one above it), and on
 # the button that Enter in a form field would press (submitLabel).
