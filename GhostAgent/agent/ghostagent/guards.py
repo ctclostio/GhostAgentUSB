@@ -182,21 +182,34 @@ def host_listed(host, entries):
     return False
 
 
-UNTRUSTED_TAG_RE = re.compile(r"</?\s*untrusted_page_text[^>]*>", re.I)
+# <untrusted_page_text> marks a page's text; <system_alert> is the agent's own voice, which the prompt
+# tells the model to follow (see pagehelpers.STALL_ALERT). An unfinished tag counts too.
+UNTRUSTED_TAG_RE = re.compile(r"<\s*(?:/\s*)?untrusted_page_text\b(?:[^<>]*>)?", re.I)
+AGENT_TAG_RE = re.compile(r"<\s*(?:/\s*)?(?:untrusted_page_text|system_alert)\b(?:[^<>]*>)?", re.I)
 
 
-def untrusted(text):
-    """Text a web page controls (page text, a tab title, a dialog's message), marked for the model as
-    data rather than instructions. Copies of the tags inside it are removed, so a page cannot end the
-    block early and continue as if it were the agent speaking."""
-    return "<untrusted_page_text>" + UNTRUSTED_TAG_RE.sub("", str(text or "")) + "</untrusted_page_text>"
+def strip_agent_tags(text, tags=AGENT_TAG_RE):
+    """text without any copy of the agent's own tags. Taking one out can put another together (a tag
+    written inside a tag). Only a text made to do that has one left, and it loses every "<"."""
+    text = tags.sub("", text)
+    return text.replace("<", "") if tags.search(text) else text
+
+
+def untrusted(text, terminal=False):
+    """Text a web page controls (page text, a tab title, a dialog's message, a dropdown's options), marked
+    for the model as data rather than instructions. Copies of the agent's tags inside it are removed, so a
+    page cannot end the block early and continue as if it were the agent speaking. terminal: a command's
+    output, which keeps a <system_alert> as it was printed."""
+    return ("<untrusted_page_text>" + strip_agent_tags(str(text or ""), UNTRUSTED_TAG_RE if terminal else AGENT_TAG_RE)
+            + "</untrusted_page_text>")
 
 
 # Buttons and links whose click is hard to undo: deleting, sending or publishing, paying, moving
 # money, (un)subscribing, closing an account, resetting. Each goes with the words that, in the
 # user's task, count as asking for exactly that. Buying and sending are one family each: a task that
-# says "buy" has asked for the checkout too, and one that says "reply" for the Send button.
-_BUY = r"buy(?:s|ing)?|bought|purchas(?:e|es|ed|ing)|order(?:s|ed|ing)?|pa(?:y|ys|id|ying|yment)|check(?:ing)?\s?out"
+# says "buy" has asked for the checkout too, and one that says "reply" for the Send button. ("in order
+# to" asks for nothing.)
+_BUY = r"buy(?:s|ing)?|bought|purchas(?:e|es|ed|ing)|(?<!\bin )order|order(?:s|ed|ing)|pa(?:y|ys|id|ying|yment)|check(?:ing)?\s?out"
 _SEND = r"send(?:s|ing)?|sent|post(?:s|ed|ing)?|publish(?:es|ed|ing)?|repl(?:y|ies|ied|ying)"
 RISKY_ACTIONS = [
     (r"delete", r"delet(?:e|es|ed|ing|ion)"),
