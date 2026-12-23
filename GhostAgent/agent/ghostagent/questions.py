@@ -58,6 +58,13 @@ def _keyboard():
         return None
 
 
+def is_special_key(keyboard, ch):
+    """True when ch, just read from the keyboard, is the first of the two codes of an arrow or function
+    key. On Linux "\xe0" is also the letter a with a grave accent: LinuxKeys then has no second code
+    waiting (see its _escape). Windows gives the same code for both, so there it always counts as a key."""
+    return ch == "\x00" or (ch == "\xe0" and bool(getattr(keyboard, "_pending", True)))
+
+
 def read_console_line(keyboard, timeout, prefill=""):
     """A line typed in the console: (text, "answered"); (None, "cancelled") for Escape; (None,
     "timeout") after `timeout` seconds; (None, "stopped") once Ctrl+C has been pressed. Keys typed
@@ -94,7 +101,7 @@ def _read_console_line(keyboard, timeout, prefill):
                 return None, "stopped"
             if ch == "\x1b":
                 return None, "cancelled"
-            if ch in ("\x00", "\xe0"):  # arrows and function keys come as two codes: ignore both
+            if is_special_key(keyboard, ch):  # arrows and function keys come as two codes: ignore both
                 keyboard.getwch()
                 continue
             if ch == "\x08":

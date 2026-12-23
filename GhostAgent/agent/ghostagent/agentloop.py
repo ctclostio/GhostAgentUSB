@@ -16,7 +16,7 @@ from .modelclient import StepCancelled, step_status_hint, stream_chat
 from .pagehelpers import CHECKIN_ALERT, with_alert
 from .preflight import context_size, model_alias, preserves_reasoning, takes_reasoning_effort
 from .prompts import system_prompt, task_message
-from .questions import _keyboard
+from .questions import _keyboard, is_special_key
 from .runstate import STOP
 from .steptrace import Trace, trace_args_summary, trace_url
 from .terminal import Terminal, TerminalBlocked, terminal_observation
@@ -536,7 +536,7 @@ def _rest_of_paste(lines, kb, clock, nap, shown=True):
                 if not on_screen:
                     console_only("")
                 return task()
-            elif ch in ("\x00", "\xe0"):  # arrows and function keys come as two codes: ignore both
+            elif is_special_key(kb, ch):  # arrows and function keys come as two codes: ignore both
                 kb.getwch()
             elif ch == "\x08":
                 if buf:
