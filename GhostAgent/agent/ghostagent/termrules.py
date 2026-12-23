@@ -83,6 +83,13 @@ def terminal_loose_segments(command):
     return [words for words in (part.split() for part in _TERMINAL_BREAK_RE.split(plain)) if words]
 
 
+def _terminal_readings(command):
+    """The command as it stands and, when lines end in a backslash, also with those lines joined to the
+    next as the shell does. Both, because after a comment or a second backslash the shell does not."""
+    joined = command.replace("\\\n", "")
+    return [command] if joined == command else [command, joined]
+
+
 def _terminal_name(word):
     return os.path.basename(word.rstrip("/")) if "/" in word else word
 
@@ -104,7 +111,7 @@ def _terminal_command_words(words):
 def terminal_escalation(command):
     """The word in `command` that asks for root or leaves the tool's limits (sudo, su, pkexec,
     systemd-run ...; an ssh to root), or None. Best effort: see terminal_loose_segments."""
-    for words in terminal_loose_segments(command):
+    for words in [words for reading in _terminal_readings(command) for words in terminal_loose_segments(reading)]:
         names = _terminal_command_words(words)
         for name in names:
             if name in TERMINAL_ROOT_WORDS or name in TERMINAL_OUTSIDE_WORDS:
@@ -165,6 +172,15 @@ def terminal_risk_tags(command):
     """Short notes for the approval screen about what a command may do, best effort and in a fixed
     order (see the TERMINAL_TAG_ names). No note does not mean the command is harmless."""
     tags = set()
+    for reading in _terminal_readings(command):
+        tags |= _terminal_reading_tags(reading)
+    order = (TERMINAL_TAG_DELETES, TERMINAL_TAG_OVERWRITES, TERMINAL_TAG_NETWORK, TERMINAL_TAG_SECRETS,
+             TERMINAL_TAG_REMOTE_CODE, TERMINAL_TAG_STARTUP, TERMINAL_TAG_AGENT)
+    return [tag for tag in order if tag in tags]
+
+
+def _terminal_reading_tags(command):
+    tags = set()
     plain = _TERMINAL_QUOTING_RE.sub("", command)
     # A file written by redirection: > or >| with a target other than /dev/null or another descriptor.
     for m in re.finditer(r"(?<![>&0-9])(?:[0-9]*|&)>(?!>)\|?\s*(&?[^\s;|&()<>]*)", plain):
@@ -206,9 +222,7 @@ def terminal_risk_tags(command):
         tags.add(TERMINAL_TAG_STARTUP)
     if _TERMINAL_AGENT_RE.search(plain):
         tags.add(TERMINAL_TAG_AGENT)
-    order = (TERMINAL_TAG_DELETES, TERMINAL_TAG_OVERWRITES, TERMINAL_TAG_NETWORK, TERMINAL_TAG_SECRETS,
-             TERMINAL_TAG_REMOTE_CODE, TERMINAL_TAG_STARTUP, TERMINAL_TAG_AGENT)
-    return [tag for tag in order if tag in tags]
+    return tags
 
 
 # --------------------------------------------------------------------------------------------
