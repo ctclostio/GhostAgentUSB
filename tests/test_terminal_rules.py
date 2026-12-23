@@ -99,6 +99,8 @@ class RiskTagTests(unittest.TestCase):
                 ("find . -name '*.py' -exec sed -i s/a/b/ {} +", [A.TERMINAL_TAG_OVERWRITES]),
                 ("timeout 5 git status", []), ("find . -name x -exec sed -n p {} +", []), ("sed -e s/i/j/ f", []),
                 ("pip install requests", [A.TERMINAL_TAG_NETWORK, A.TERMINAL_TAG_REMOTE_CODE]),
+                ("python3 -m pip install requests", [A.TERMINAL_TAG_NETWORK, A.TERMINAL_TAG_REMOTE_CODE]),
+                ("python3 -m json.tool a.json", []), ("python3 -m", []),
                 ("echo 'alias ls=x' >> ~/.bashrc", [A.TERMINAL_TAG_STARTUP]), ("crontab -l", [A.TERMINAL_TAG_STARTUP]),
                 ("cat GhostAgent/settings.json", [A.TERMINAL_TAG_AGENT]), ("ls ~/GhostAgentUSB/tools", [A.TERMINAL_TAG_AGENT]),
                 ("pkill llama-server", [A.TERMINAL_TAG_AGENT]), ("printf ghostagent | sha256sum", [])):

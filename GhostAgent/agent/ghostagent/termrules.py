@@ -97,7 +97,8 @@ def _terminal_name(word):
 def _terminal_command_words(words):
     """The words of one loose segment that may be the program it runs: the first one after any
     VAR=value in front; and when that one runs the command given after it (env, timeout, bash -c, find
-    -exec ...), every word after it too, since which of them is the program depends on its options."""
+    -exec ...), every word after it too, since which of them is the program depends on its options. For
+    python -m, the module as well."""
     rest = list(words)
     while rest and _TERMINAL_ASSIGNMENT_RE.match(rest[0]):
         rest.pop(0)
@@ -105,7 +106,10 @@ def _terminal_command_words(words):
         return []
     if _terminal_name(rest[0]) in TERMINAL_WRAPPER_WORDS or any(w in TERMINAL_WRAPPER_WORDS for w in rest):
         return [_terminal_name(w) for w in rest]
-    return [_terminal_name(rest[0])]
+    name = _terminal_name(rest[0])
+    if "-m" in rest[:-1] and re.fullmatch(r"python[0-9.]*", name):
+        return [name, rest[rest.index("-m") + 1]]  # python -m pip ... is pip ...
+    return [name]
 
 
 def terminal_escalation(command):
