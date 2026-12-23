@@ -26,7 +26,7 @@ class KeyNameTests(unittest.TestCase):
 
     def test_key_codes_count_as_typing(self):
         for combo in ("a", "Shift+A", "Space", "KeyA", "Shift+KeyB", "Digit1", "Numpad5", "Equal", "Slash", "NumpadAdd",
-                      "ShiftLeft+a", "ShiftRight+Digit1", "AltGraph+a"):
+                      "ShiftLeft+a", "ShiftRight+Digit1", "AltGraph+a", "+", "Shift++"):
             self.assertTrue(AGENT.types_text(AGENT.normalize_key(combo)), combo)
         for combo in ("Tab", "Enter", "Escape", "F5", "Control+A", "ArrowLeft", "Shift+Tab", "Backspace", "PageDown"):
             self.assertFalse(AGENT.types_text(AGENT.normalize_key(combo)), combo)

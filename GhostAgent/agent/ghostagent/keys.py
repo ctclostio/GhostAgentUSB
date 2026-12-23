@@ -167,7 +167,7 @@ NON_TEXT_KEYS = {
 def types_text(combo):
     """True when a press types a character: any key except the ones in NON_TEXT_KEYS and F1-F24,
     alone or with Shift or AltGraph ('a', 'Shift+A', 'ShiftLeft+A', 'Space', 'KeyA', 'Digit1', 'Equal')."""
-    parts = [p.lower() for p in combo.split("+") if p]
+    parts = [p.lower() for p in _key_parts(combo)]  # (reads the plus key itself: '+', 'Shift++')
     if not parts or not _held(parts) <= {"shift", "altgraph"}:
         return False
     key = parts[-1]
