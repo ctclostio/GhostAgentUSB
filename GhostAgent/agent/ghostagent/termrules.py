@@ -183,8 +183,10 @@ def _terminal_reading_tags(command):
     tags = set()
     plain = _TERMINAL_QUOTING_RE.sub("", command)
     # A file written by redirection: > or >| with a target other than /dev/null or another descriptor.
-    for m in re.finditer(r"(?<![>&0-9])(?:[0-9]*|&)>(?!>)\|?\s*(&?[^\s;|&()<>]*)", plain):
-        if not m.group(1).startswith("&") and m.group(1) not in ("/dev/null", "/dev/stderr", "/dev/stdout"):
+    for m in re.finditer(r"(?<![>&0-9])(?:[0-9]*|&)>(?!>)\|?\s*(&?\s*[^\s;|&()<>]*)", plain):
+        # (>&2 and >&- are descriptors; >& with a name writes a file, as &> does)
+        if (not re.fullmatch(r"&\s*(?:[0-9]*-?|\$.*)", m.group(1))
+                and m.group(1).lstrip("& ") not in ("/dev/null", "/dev/stderr", "/dev/stdout")):
             tags.add(TERMINAL_TAG_OVERWRITES)
     fetched = False
     for words in terminal_loose_segments(command):

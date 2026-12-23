@@ -82,6 +82,8 @@ class RiskTagTests(unittest.TestCase):
                 ("git clean -fdx", [A.TERMINAL_TAG_DELETES]),
                 ("echo hi > notes.txt", [A.TERMINAL_TAG_OVERWRITES]), ("sed -i s/a/b/ f", [A.TERMINAL_TAG_OVERWRITES]),
                 ("mv a b", [A.TERMINAL_TAG_OVERWRITES]), ("ls &> out", [A.TERMINAL_TAG_OVERWRITES]),
+                ("ls >& out", [A.TERMINAL_TAG_OVERWRITES]), ("ls >&out", [A.TERMINAL_TAG_OVERWRITES]), ("ls >&2", []),
+                ("ls 1>& 2", []), ("exec 3>&-", []), ("ls >& /dev/null", []), ("echo a >&2\nls", []),
                 ("git pull --ff-only", [A.TERMINAL_TAG_NETWORK]), ("curl -s https://example.test/x", [A.TERMINAL_TAG_NETWORK]),
                 ("exec 3<>/dev/tcp/10.0.0.1/80", [A.TERMINAL_TAG_OVERWRITES, A.TERMINAL_TAG_NETWORK]),
                 ("cat ~/.ssh/id_ed25519", [A.TERMINAL_TAG_SECRETS]), ("cat /proc/1234/environ", [A.TERMINAL_TAG_SECRETS]),
