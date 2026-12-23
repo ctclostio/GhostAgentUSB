@@ -128,9 +128,11 @@ SPEED (WHAT TO EXPECT)
   - The median task took about 26 steps, and a 40-step task took 16 to 21 minutes.
   - Loading the model took about 5 minutes from the USB drive and 10-25 seconds from a
     copy on the PC.
-  Version 0.2.0 changes how the model server reuses its earlier work, which should make
-  long tasks faster, but that has not been measured yet. New numbers will be measured
-  and this section updated.
+  Measured with version 0.2.0 (November 2026), on a desktop whose GPU was held to the
+  laptop's 8 GB: 6.7 seconds per step on average instead of 9.5 with the defaults from
+  before the benchmark, mostly because the model server reuses more of its earlier work.
+  A laptop's CPU is slower than that desktop's, so its steps take longer; "Run
+  benchmark.cmd" measures this PC.
   The accurate profile is several times slower per step: in a first check on a desktop
   held to an 8 GB GPU budget, about 7 times as slow as fast (4.5 times with
   "reasoning_effort": "medium"). Laptops are slower than that desktop.
