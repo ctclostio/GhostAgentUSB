@@ -201,17 +201,17 @@ def _terminal_reading_tags(command):
                     tags.add(TERMINAL_TAG_REMOTE_CODE)
             if fetched and name in _TERMINAL_INTERPRETERS:
                 tags.add(TERMINAL_TAG_REMOTE_CODE)
+            if name in ("git", "hg", "svn"):
+                if any(w in _TERMINAL_GIT_NETWORK for w in words[1:]) or name == "svn":
+                    tags.add(TERMINAL_TAG_NETWORK)
+                if any(w in ("clean", "reset", "checkout", "restore", "rm", "stash") for w in words[1:]):
+                    tags.add(TERMINAL_TAG_DELETES)
+            if name == "sed" and any(re.match(r"-[nErsuz]*i|--in-place", w) for w in words):
+                tags.add(TERMINAL_TAG_OVERWRITES)
         if names and names[0] in ("at", "batch", "crontab"):
             tags.add(TERMINAL_TAG_STARTUP)
-        if names and names[0] in ("git", "hg", "svn"):
-            if any(w in _TERMINAL_GIT_NETWORK for w in words[1:]) or names[0] == "svn":
-                tags.add(TERMINAL_TAG_NETWORK)
-            if any(w in ("clean", "reset", "checkout", "restore", "rm", "stash") for w in words[1:]):
-                tags.add(TERMINAL_TAG_DELETES)
         if "-delete" in words or "--delete" in words or "--remove-files" in words or "--remove-source-files" in words:
             tags.add(TERMINAL_TAG_DELETES)
-        if names and names[0] == "sed" and any(w.startswith("-i") or w.startswith("--in-place") for w in words):
-            tags.add(TERMINAL_TAG_OVERWRITES)
         if any(name in _TERMINAL_FETCHERS for name in names):
             fetched = True
     if "/dev/tcp/" in plain or "/dev/udp/" in plain:
