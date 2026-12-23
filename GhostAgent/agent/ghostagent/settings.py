@@ -73,7 +73,7 @@ DEFAULT_SETTINGS = {
     "seed": -1,  # -1 = random
     "thinking": True,
     # The model's earlier reasoning in its context: "auto" = per model profile (off for the fast
-    # profiles until a benchmark decides, on for accurate), or true / false.
+    # profiles, where it measured no gain, on for accurate), or true / false.
     "preserve_reasoning": "auto",
     "settle_seconds": 1.0,
     # "adaptive" (per action, ends once the page is quiet) or "fixed" (settle_seconds after every action).
