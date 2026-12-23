@@ -207,8 +207,9 @@ def untrusted(text, terminal=False):
 # Buttons and links whose click is hard to undo: deleting, sending or publishing, paying, moving
 # money, (un)subscribing, closing an account, resetting. Each goes with the words that, in the
 # user's task, count as asking for exactly that. Buying and sending are one family each: a task that
-# says "buy" has asked for the checkout too, and one that says "reply" for the Send button.
-_BUY = r"buy(?:s|ing)?|bought|purchas(?:e|es|ed|ing)|order(?:s|ed|ing)?|pa(?:y|ys|id|ying|yment)|check(?:ing)?\s?out"
+# says "buy" has asked for the checkout too, and one that says "reply" for the Send button. ("in order
+# to" asks for nothing.)
+_BUY = r"buy(?:s|ing)?|bought|purchas(?:e|es|ed|ing)|(?<!\bin )order|order(?:s|ed|ing)|pa(?:y|ys|id|ying|yment)|check(?:ing)?\s?out"
 _SEND = r"send(?:s|ing)?|sent|post(?:s|ed|ing)?|publish(?:es|ed|ing)?|repl(?:y|ies|ied|ying)"
 RISKY_ACTIONS = [
     (r"delete", r"delet(?:e|es|ed|ing|ion)"),
