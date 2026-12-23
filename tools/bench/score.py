@@ -14,7 +14,8 @@ Inputs:
                the per-step means of prompt and generation seconds, client gap and images in prompt.
 
 Checks in suite.json (all listed conditions must hold; the run must also end with outcome
-"answer" unless the check says "outcome": "any"):
+"answer" unless the check says "outcome": "any" or has a result_outcome):
+  result_outcome     an outcome, or a list of them, that the run may end with
   answer_regex       a regex, or a list of them, that the answer must match (case-insensitive)
   answer_not_regex   a regex, or a list, that the answer must not match
   post               {"path": ..., "fields": {name: value or {"regex": ...}}}: a matching POST was logged.
