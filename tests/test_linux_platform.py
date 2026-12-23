@@ -4,6 +4,7 @@ pseudo-terminal, the helper that ends child processes when the agent is killed, 
 Everything but the spawn arguments is skipped on Windows."""
 
 import errno
+import io
 import os
 import shutil
 import signal
@@ -590,6 +591,30 @@ class ReaperTests(unittest.TestCase):
         self.assertTrue(scope["alive"](victim.pid, start))
         self.assertTrue(scope["send"](victim.pid, start, signal.SIGKILL))
         self.assertEqual(victim.wait(10), -signal.SIGKILL)
+
+    def test_a_later_child_with_the_number_of_an_earlier_one_is_ended(self):
+        # Process numbers come round again (after 32768 on some systems): a child handed over under the
+        # number of one that ended long ago is the agent's too.
+        starts = [b"100", b"200"]  # when each child started, as the helper asks at each handing over
+        sent = []
+
+        def proc_stat(path, mode):
+            self.assertEqual(path, "/proc/4242/stat")
+            if sent:
+                raise FileNotFoundError(path)
+            start = starts.pop(0) if len(starts) > 1 else starts[0]
+            return io.BytesIO(b"4242 (sleep) S " + b"0 " * 18 + start + b" 0")
+
+        def killpg(pid, sig):
+            if sent:
+                raise ProcessLookupError(pid)
+            sent.append((pid, sig))
+
+        with mock.patch.object(sys, "argv", ["-c", "0.1"]), mock.patch.object(signal, "signal"), \
+                mock.patch.object(sys, "stdin", mock.Mock(buffer=[b"4242\n", b"4242\n"])), \
+                mock.patch.object(os, "chdir"), mock.patch.object(os, "killpg", killpg), mock.patch.object(os, "kill"):
+            exec(linuxsys._LINUX_REAPER_CODE, {"open": proc_stat})
+        self.assertEqual(sent, [(4242, signal.SIGTERM)])
 
     def test_bind_children_starts_the_helper(self):
         with mock.patch.object(winproc, "linux_reaper_start") as start:

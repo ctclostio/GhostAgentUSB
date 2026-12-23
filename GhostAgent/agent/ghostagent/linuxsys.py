@@ -168,8 +168,8 @@ for line in sys.stdin.buffer:
         pid = int(line)
     except ValueError:
         continue
-    if pid > 1 and pid not in pids:
-        pids[pid] = started(pid)
+    if pid > 1:
+        pids[pid] = started(pid)  # a number handed over again: Linux gave it to a later child
 left = [(pid, start) for pid, start in pids.items() if send(pid, start, signal.SIGTERM)]
 end = time.monotonic() + grace
 while left and time.monotonic() < end:
