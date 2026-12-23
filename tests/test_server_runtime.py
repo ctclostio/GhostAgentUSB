@@ -943,6 +943,35 @@ class StartAndRestartTests(unittest.TestCase):
         self.assertIn("The last answer is on the clipboard", text)
         self.assertIn("Remote debugging stays allowed", text)
 
+    def test_a_crash_after_forget_pc_loads_the_model_from_the_drive(self):
+        """/forget-pc deletes the PC's copy of the model while the server that loaded it runs on; a
+        restart after a crash must not ask llama-server for the deleted files."""
+        server = self.fake_llama_server(settings(port=helpers.free_port()))
+        copies = [self.folder / "pc" / name for name in ("m.gguf", "p.gguf")]
+        copies[0].parent.mkdir()
+        for f in copies:
+            f.write_bytes(b"x")
+        server.files, server.copy_to_pc = list(copies), True
+        browser = StubBrowser()
+        browser.start = lambda start_url=None: None
+        browser.close = lambda: None
+
+        def forget(s, later):
+            for f in copies:
+                f.unlink()
+
+        def crash_and_quit():
+            server.proc.kill()
+            server.proc.wait(10)
+            self.assertIsNotNone(server.restart())
+            return "/quit"
+
+        answers = [lambda: "/forget-pc", crash_and_quit]
+        with quiet(), mock.patch("builtins.input", lambda prompt="": answers.pop(0)()), patch_agent("forget_pc", forget):
+            self.assertEqual(AGENT.run_interactive(settings(), server, browser), 0)
+        self.assertEqual(server.files, [Path("m.gguf"), Path("p.gguf")])  # the drive's (fake_llama_server)
+        self.assertIs(server.copy_to_pc, False)
+
 
 class LoadWatchTests(unittest.TestCase):
     GB = 10**9

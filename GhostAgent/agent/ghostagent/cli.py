@@ -310,6 +310,11 @@ def run_interactive(settings, server, browser):
                 continue
             if task.lower() in ("/forget-pc", "/forgetpc"):
                 forget_pc(settings, forget_later)
+                files = getattr(server, "files", None)
+                if files and not all(f.exists() for f in files):
+                    # The copy of the model on this PC went, although the server that loaded it runs on.
+                    # If that server crashes, the next one loads the model from the drive.
+                    server.files, server.copy_to_pc = None, False
                 continue
             if task.lower() == "/copy":
                 if last_answer is None:
