@@ -997,7 +997,10 @@ class KeysTests(unittest.TestCase):
             self.assertEqual(keys.getwch() + keys.getwch(), "ok")
             os.close(write_end)
             self.assertEqual(keys.getwch(), "\x1b")
-        self.assertEqual(linuxsys.LinuxKeys().fd, sys.stdin.fileno())
+        # Standard input by default. (Not the test runner's own: pytest puts an object without a file
+        # number there.)
+        with open(os.devnull) as stdin, mock.patch.object(sys, "stdin", stdin):
+            self.assertEqual(linuxsys.LinuxKeys().fd, stdin.fileno())
 
     def test_the_agent_reads_an_answer_through_it(self):
         # questions.read_console_line, as the agent uses it, with these keys instead of msvcrt's.
