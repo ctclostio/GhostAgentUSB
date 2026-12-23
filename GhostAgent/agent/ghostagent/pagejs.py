@@ -215,6 +215,7 @@ _ELEMENT_JS = """
   };
 """
 
+# Chooses an option. msg is the agent's own words; page holds the options' texts, which the page wrote.
 SELECT_JS = "([x, y, wanted]) => {" + _ELEMENT_JS + """
   let el = deepAt(x, y);
   while (el && el.tagName !== 'SELECT') el = up(el);
@@ -224,12 +225,12 @@ SELECT_JS = "([x, y, wanted]) => {" + _ELEMENT_JS + """
   const hit = opts.find(o => o.text.trim().toLowerCase() === w)
            || opts.find(o => o.value.toLowerCase() === w)
            || opts.find(o => o.text.trim().toLowerCase().includes(w));
-  if (!hit) return {ok: false, msg: 'Option not found. Options: ' + opts.map(o => o.text.trim()).slice(0, 40).join(' | ')
+  if (!hit) return {ok: false, msg: 'Option not found. Options:', page: opts.map(o => o.text.trim()).slice(0, 40).join(' | ')
     + (opts.length > 40 ? ' | (and ' + (opts.length - 40) + ' more)' : '')};
   el.selectedIndex = hit.index;  // not el.value: several options can have the same value
   el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true}));
-  return {ok: true, msg: 'Selected "' + hit.text.trim() + '".'};
+  return {ok: true, msg: 'Selected', page: hit.text.trim()};
 }"""
 
 

@@ -1914,6 +1914,8 @@ class Browser:
             frame, fx, fy = self._frame_at(page, px, py)
             res = page_js(frame, SELECT_JS, [fx, fy, str(args.get("option", ""))]) or {}
             note = res.get("msg", "")
+            if res.get("page"):
+                note += " " + untrusted(res["page"])
             if res.get("ok") is False:
                 # No such dropdown or option: nothing was chosen, so the step's later calls (say, a
                 # click on Submit) must not go ahead as if it had been.
