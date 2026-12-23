@@ -1,7 +1,7 @@
 """Run the local benchmark suite once and score it: one command to measure this PC, or to compare
 settings and model profiles.
 
-    python\\python.exe -I tools\\bench\\run_suite.py [--tasks a,b] [--label NAME] [agent options]
+    GhostAgent\\python\\python.exe -I tools\\bench\\run_suite.py [--tasks a,b] [--label NAME] [agent options]
 
 or "Run benchmark.cmd" next to "Start GhostAgent.cmd". Any option this script does not know goes to
 the agent, for example --settings-override my-settings.json or --browser edge (the default here is

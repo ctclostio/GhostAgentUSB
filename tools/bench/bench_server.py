@@ -1,7 +1,7 @@
 """The local benchmark website: serves tools\\bench\\site on 127.0.0.1 and logs what the agent does there.
 
 Command line (with the stick's Python):
-    python\\python.exe -I tools\\bench\\bench_server.py --port 8765 --log logs\\bench-server.jsonl
+    GhostAgent\\python\\python.exe -I tools\\bench\\bench_server.py --port 8765 --log GhostAgent\\logs\\bench-server.jsonl
 
 In-process (unit tests):
     import bench_server

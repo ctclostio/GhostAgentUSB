@@ -7,7 +7,7 @@
         [--save-capture DIR | --from-capture DIR] [--min-hit-rate R] [--min-edge-hit-rate R]
     python -I tools/bench/grounding.py --self-test
 
-(On Windows: python\\python.exe -I tools\\bench\\grounding.py ...) The model server is any running
+(On Windows: GhostAgent\\python\\python.exe -I tools\\bench\\grounding.py ...) The model server is any running
 OpenAI-compatible llama-server: the agent's own (its address and key are in the agent's console
 log), or one started by hand.
 

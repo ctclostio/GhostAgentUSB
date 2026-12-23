@@ -31,7 +31,8 @@ first start) holds only the ones the user changed.
 
 Command line. Without arguments the agent is interactive (the Task> prompt). For benchmarks and
 tests it also runs a list of tasks unattended and writes one result line per task:
-    ghost_agent.py --tasks-file tools\\bench\\suite.json --results logs\\bench.jsonl --browser bundled
+    ghost_agent.py --tasks-file tools\\bench\\suite.json --results GhostAgent\\logs\\bench.jsonl
+        --browser bundled
     ghost_agent.py --task "find ..." [--task ...] [--settings-override JSON-or-file]
   --emulate-free-vram-mib N   lay the model out as if the GPU had at most N MiB free (benchmarks)
   --affinity-mask HEX         keep llama-server on these logical CPUs (benchmarks)

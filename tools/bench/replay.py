@@ -1,8 +1,8 @@
 """Replay recorded GhostAgent requests against a llama-server, to measure prompt and generation cost.
 
-    python\\python.exe -I tools\\bench\\replay.py --replay-dir logs\\replay --url http://127.0.0.1:18931
-        [--api-key KEY] [--mode prompt|full|both] [--seed 1] [--repeats 3] [--server-log logs\\llama-server-X.log]
-        [--server-pid PID] [--vram] [--label cms1536] [--out replay-cms1536.jsonl]
+    GhostAgent\\python\\python.exe -I tools\\bench\\replay.py --replay-dir GhostAgent\\logs\\replay
+        [--url http://127.0.0.1:18931] [--api-key KEY] [--mode prompt|full|both] [--seed 1] [--repeats 3]
+        [--server-log GhostAgent\\logs\\llama-server-X.log] [--server-pid PID] [--vram] [--label cms1536] [--out replay-cms1536.jsonl]
 
 The recordings come from the agent with the setting trace_messages on:
     <replay dir>\\<task_id>\\<step>.json       the exact request body of that step

@@ -1,7 +1,8 @@
 """Score a benchmark run of the local task suite.
 
-    python\\python.exe -I tools\\bench\\score.py --results logs\\bench.jsonl --bench-log logs\\bench-server.jsonl
-        [--suite tools\\bench\\suite.json] [--steps logs\\steps-20261113.jsonl] [--json summary.json]
+    GhostAgent\\python\\python.exe -I tools\\bench\\score.py --results GhostAgent\\logs\\bench.jsonl
+        --bench-log GhostAgent\\logs\\bench-server.jsonl [--suite tools\\bench\\suite.json]
+        [--steps GhostAgent\\logs\\steps-20261113.jsonl] [--json summary.json]
 
 Inputs:
   --results    the agent's headless results, one JSON line per task run:
