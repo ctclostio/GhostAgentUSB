@@ -373,6 +373,11 @@ class RunCommandTests(TerminalCase):
             self.assertEqual(AGENT.terminal_shell(), "/bin/sh")
             result, text = self.run_one("cd /; echo $0 works")  # the same launcher with plain sh
             self.assertEqual((result["ok"], text, result["cwd"]), (True, "ghostagent works\n", "/"))
+            # ... also when the agent has many files open: dash cannot write to a descriptor above 9.
+            for _ in range(12):
+                self.addCleanup(os.close, os.open(os.devnull, os.O_RDONLY))
+            result, text = self.run_one("cd /; echo works")
+            self.assertEqual((result["state"], text, result["cwd"]), ("exit 0", "works\n", "/"))
 
     def test_a_shell_that_is_missing(self):
         with patch_agent("terminal_shell", lambda: "/no/such/shell"):

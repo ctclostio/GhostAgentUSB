@@ -257,6 +257,10 @@ except Exception:
     done = False
 if not done:
     refuse("no_new_privs")
+if fd != 3:
+    os.dup2(fd, 3)  # (a plain sh only knows descriptors of one digit)
+    os.close(fd)
+    fd = 3
 # Python starts with these two ignored, and what is ignored stays so in the shell and all it runs: the
 # writer of "yes | head -1" would not end with its reader.
 for sig in (signal.SIGPIPE, signal.SIGXFSZ):
