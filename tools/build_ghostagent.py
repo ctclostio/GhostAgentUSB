@@ -903,6 +903,8 @@ def install_model_file(pin, models, candidates):
             note(f"{src} has a different size; not using it")
             continue
         if copy_model_from(src, dest, pin, explicit):
+            # What an earlier, interrupted download left on the target drive is no longer needed.
+            _unlink(str(dest) + ".part")
             return
 
     part = Path(str(dest) + ".part")
@@ -1579,11 +1581,12 @@ def invoke_build():
                 continue
             if dest.is_file() and dest.stat().st_size == m["size"]:
                 continue
-            linkable = any((c / m["name"]).is_file() and (c / m["name"]).stat().st_size == m["size"]
-                           and same_volume(c / m["name"], GHOST) for c in candidates)
-            if linkable:
+            sources = [c / m["name"] for c in candidates
+                       if (c / m["name"]).is_file() and (c / m["name"]).stat().st_size == m["size"]]
+            if any(same_volume(s, GHOST) for s in sources):
                 continue
-            need_target += m["size"] - _size(str(dest) + ".part")
+            # A download continues in its .part file; a copy is written next to it.
+            need_target += m["size"] - (0 if sources else _size(str(dest) + ".part"))
             to_fetch.append((m, model_dest_note(models)))
 
     target = volume_info(GHOST)

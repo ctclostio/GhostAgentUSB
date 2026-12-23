@@ -684,7 +684,11 @@ function Install-ModelFile($Pin, [string]$Models, [string[]]$Candidates) {
             continue
         }
         if ([int64](Get-Item -LiteralPath $src).Length -ne $Pin.Size) { Note "$src has a different size; not using it"; continue }
-        if (Copy-ModelFrom $src $dest $Pin $explicit) { return }
+        if (Copy-ModelFrom $src $dest $Pin $explicit) {
+            # What an earlier, interrupted download left on the target drive is no longer needed.
+            if (Test-Path -LiteralPath "$dest.part") { Remove-Item -LiteralPath "$dest.part" -Force }
+            return
+        }
     }
 
     $part = "$dest.part"
@@ -1183,13 +1187,18 @@ function Invoke-Build {
             if (Test-Verified $dest $m) { continue }
             if ((Test-Path -LiteralPath $dest) -and [int64](Get-Item -LiteralPath $dest).Length -eq $m.Size) { continue }
             $linkable = $false
+            $copyable = $false
             foreach ($c in $candidates) {
                 $src = Join-Path $c $m.Name
-                if ((Test-Path -LiteralPath $src) -and [int64](Get-Item -LiteralPath $src).Length -eq $m.Size -and (Test-SameVolume $src $Ghost)) { $linkable = $true }
+                if ((Test-Path -LiteralPath $src) -and [int64](Get-Item -LiteralPath $src).Length -eq $m.Size) {
+                    $copyable = $true
+                    if (Test-SameVolume $src $Ghost) { $linkable = $true }
+                }
             }
             if ($linkable) { continue }
+            # A download continues in its .part file; a copy is written next to it.
             $have = [int64]0
-            if (Test-Path -LiteralPath "$dest.part") { $have = [int64](Get-Item -LiteralPath "$dest.part").Length }
+            if (-not $copyable -and (Test-Path -LiteralPath "$dest.part")) { $have = [int64](Get-Item -LiteralPath "$dest.part").Length }
             $needTarget += $m.Size - $have
             $toFetch += @{ Item = $m; Dest = (Get-ModelDestNote $models) }
         }

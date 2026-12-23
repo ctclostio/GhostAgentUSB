@@ -10,6 +10,7 @@ Meant to live in tests/ (it imports tests/helpers.py). Skipped on Windows, where
 tests\\test_build_script.py covers the Windows build.
 """
 
+import contextlib
 import hashlib
 import http.server
 import importlib.util
@@ -582,6 +583,43 @@ class ModelTests(BuildCase):
             self.b.install_model_file(self.pin("bad.gguf", b"y" * 7), self.models, [old])
         self.assertFalse((self.models / "bad.gguf").exists())
         self.assertTrue((old / "bad.gguf").exists())
+
+    def test_model_from_takes_the_place_of_an_unfinished_download(self):
+        data = b"weights" * 100
+        old = self.tmp / "old-models"
+        old.mkdir()
+        (old / "m.gguf").write_bytes(data)
+        part = self.models / "m.gguf.part"
+        part.write_bytes(data[:300])
+        self.b._MODEL_FROM_DIR = old
+        with mock.patch.object(self.b, "same_volume", return_value=False):
+            self.b.install_model_file(self.pin("m.gguf", data), self.models, [old])
+        self.assertEqual((self.models / "m.gguf").read_bytes(), data)
+        self.assertFalse(part.exists(), "nothing would ever continue or delete it")
+
+    def test_a_copied_model_needs_its_whole_size_free(self):
+        # The .part file of an earlier download only saves room when that download goes on.
+        for name in ("profiles.json", "pins-linux.conf", "requirements-linux.lock"):
+            shutil.copy(REPO / "tools" / name, self.root / "tools" / name)
+        profile = json.loads((REPO / "tools" / "profiles.json").read_text(encoding="utf-8"))["profiles"]["fast"]
+        old = self.tmp / "old-models"
+        old.mkdir()
+        for f in (profile["model"], profile["mmproj"]):
+            with open(old / f["name"], "wb") as fh:
+                fh.truncate(f["size"])  # sparse: it takes no room
+
+        def to_add(*args):
+            self.lines.clear()
+            self.b.OPTIONS = self.b.parse_args(["--dry-run", "--arch", "x64", *args])
+            with mock.patch.object(self.b, "same_volume", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.b.invoke_build(), 0)
+            return re.search(r"about (\S+ \S+) to add on the target drive", self.output()).group(1)
+
+        download, copy = to_add(), to_add("--model-from", str(old))
+        with open(self.models / (profile["model"]["name"] + ".part"), "wb") as fh:
+            fh.truncate(10_000_000_000)
+        self.assertNotEqual(to_add(), download)
+        self.assertEqual(to_add("--model-from", str(old)), copy)
 
     def test_stale_model_files(self):
         for n in ("a.gguf", "a.gguf.part", "old.gguf", "old.gguf.part", "notes.txt"):
