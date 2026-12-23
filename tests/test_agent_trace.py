@@ -486,6 +486,10 @@ class CommandLineTests(unittest.TestCase):
             AGENT.parse_override("{not json")
         with self.assertRaises(SystemExit):
             AGENT.parse_override("[1, 2]")
+        f.write_text('{"seed": 1}', encoding="utf-16")  # what ">" writes in Windows PowerShell
+        with self.assertRaises(SystemExit) as cm:
+            AGENT.parse_override(str(f))
+        self.assertIn("Could not read the --settings-override file", str(cm.exception))
 
     def test_tasks_from_the_command_line_and_a_file(self):
         folder = helpers.temp_dir(self)

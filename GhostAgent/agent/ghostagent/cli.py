@@ -81,7 +81,10 @@ def parse_override(text):
         return None
     raw = text
     if not text.lstrip().startswith("{") and Path(text).is_file():
-        raw = Path(text).read_text(encoding="utf-8-sig")
+        try:
+            raw = Path(text).read_text(encoding="utf-8-sig")
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"Could not read the --settings-override file {text} ({first_line(e)}).")
     try:
         data = json.loads(raw)
     except ValueError as e:
