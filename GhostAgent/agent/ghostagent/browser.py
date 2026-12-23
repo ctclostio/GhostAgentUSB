@@ -1900,7 +1900,7 @@ class Browser:
             if options is not None:
                 self.last_ok = False  # not clicked: what the model meant to do next did not happen
                 return ("That is a dropdown menu, so it was not opened. Its options are: "
-                        + " | ".join(options) + ". Use select_option with the same coordinates to choose one."
+                        + untrusted(" | ".join(options)) + ". Use select_option with the same coordinates to choose one."
                         + f" Current URL: {page.url}"), None
             if left:
                 self._confirm_risky(page, px, py, "click")
