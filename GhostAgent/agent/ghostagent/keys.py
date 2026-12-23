@@ -38,7 +38,7 @@ def _key_parts(combo):
         elif len(p) == 1:
             out.append(p if len(parts) == 1 else p.upper() if shift else p.lower())
         else:
-            out.append(p[0].upper() + p[1:])
+            out.append(KNOWN_KEYS.get(low) or p[0].upper() + p[1:])  # (Playwright's names are case-sensitive)
     return out
 
 
