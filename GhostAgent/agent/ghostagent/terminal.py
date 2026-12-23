@@ -353,10 +353,12 @@ def terminal_run_command(command, cwd, output, timeout=0, label="command"):
     try:
         while True:
             now = time.monotonic()
+            if exited_at is None and proc.poll() is not None:
+                exited_at = now
             if stopped is None:
                 if STOP.is_set():
                     stopped = "stopped by the user"
-                elif deadline is not None and now >= deadline:
+                elif deadline is not None and now >= deadline and exited_at is None:
                     stopped = f"stopped after {timeout:g} s (time limit)"
                 elif now >= disk_check:
                     disk_check = now + 1.0
@@ -368,8 +370,6 @@ def terminal_run_command(command, cwd, output, timeout=0, label="command"):
             elif not killed and now - term_at >= TERMINAL_KILL_GRACE_SECONDS:
                 _terminal_signal(proc.pid, signal.SIGKILL)
                 killed = True
-            if exited_at is None and proc.poll() is not None:
-                exited_at = now
             if exited_at is not None and (pipe is None or now - exited_at >= TERMINAL_DRAIN_SECONDS):
                 background = pipe is not None  # the shell is gone, yet something still holds its output open
                 break

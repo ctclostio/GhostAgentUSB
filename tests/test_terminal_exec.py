@@ -356,6 +356,11 @@ class RunCommandTests(TerminalCase):
         result, text = self.run_one("sleep 4 >/dev/null 2>&1 & echo started")  # one that let go of the output
         self.assertFalse(result["background"])
 
+    def test_the_time_limit_is_not_for_what_a_finished_command_left_running(self):
+        # The limit falls into the second in which output is still read after the shell has ended.
+        result, text = self.run_one("sleep 4 & echo started", timeout=0.7)
+        self.assertEqual((result["state"], result["ok"], result["background"]), ("exit 0", True, True))
+
     def test_output_that_closes_early_still_waits_for_the_exit_code(self):
         result, text = self.run_one("echo before; exec >&- 2>&-; sleep 0.5; exit 7")
         self.assertEqual((result["state"], text), ("exit 7", "before\n"))
