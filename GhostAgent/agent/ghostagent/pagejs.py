@@ -187,7 +187,7 @@ SELECT_JS = """([x, y, wanted]) => {
            || opts.find(o => o.value.toLowerCase() === w)
            || opts.find(o => o.text.trim().toLowerCase().includes(w));
   if (!hit) return {ok: false, msg: 'Option not found. Options: ' + opts.map(o => o.text.trim()).slice(0, 40).join(' | ')};
-  el.value = hit.value;
+  el.selectedIndex = hit.index;  // not el.value: several options can have the same value
   el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true}));
   return {ok: true, msg: 'Selected "' + hit.text.trim() + '".'};

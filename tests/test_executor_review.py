@@ -103,6 +103,24 @@ class TabReviewTests(SiteBrowserCase):
         self.assertNotIn("(opened by the page)", text)
 
 
+class SelectReviewTests(SiteBrowserCase):
+    def add(self, b, html, shadow=False):
+        """A block at the top of the page with this HTML, in an open shadow root if asked."""
+        b.page.evaluate("""([html, shadow]) => {
+            const d = document.createElement('div');
+            d.id = 'added';
+            (shadow ? d.attachShadow({mode: 'open'}) : d).innerHTML = html;
+            document.body.prepend(d);
+        }""", [html, shadow])
+
+    def test_options_with_the_same_value(self):
+        b = self.start("/fixtures/long.html")
+        self.add(b, "<select id=s><option value=1>Red<option value=1>Green<option value=1>Blue</select>")
+        result = self.act(b, "select_option", element="colour", option="Blue", **self.at(b, "#s"))
+        self.assertIn('Selected "Blue".', result)
+        self.assertEqual(b.page.evaluate("document.getElementById('s').selectedOptions[0].text"), "Blue")
+
+
 class ReaderReviewTests(SiteBrowserCase):
     def test_display_contents_wrappers_are_read(self):
         b = self.start("/fixtures/long.html")
