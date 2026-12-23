@@ -129,6 +129,15 @@ class SelectReviewTests(SiteBrowserCase):
         self.assertIn("Country 39 | (and 160 more)",
                       self.act(b, "select_option", element="country", option="Atlantis", **point))
 
+    def test_an_option_that_is_switched_off_is_not_chosen(self):
+        b = self.start("/fixtures/long.html")
+        self.add(b, "<select id=s><option>Small<option disabled>Large<optgroup disabled label=x><option>Huge</select>")
+        for option in ("Large", "Huge"):
+            result = self.act(b, "select_option", element="size", option=option, **self.at(b, "#s"))
+            self.assertIn("Option not available", result)
+            self.assertFalse(b.last_ok)
+        self.assertEqual(b.page.input_value("#s"), "Small")
+
     def test_a_dropdown_in_a_shadow_root(self):
         b = self.start("/fixtures/long.html")
         self.add(b, "<select id=s><option>Small<option>Large</select>", shadow=True)

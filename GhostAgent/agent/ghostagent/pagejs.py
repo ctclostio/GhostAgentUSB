@@ -222,11 +222,13 @@ SELECT_JS = "([x, y, wanted]) => {" + _ELEMENT_JS + """
   if (!el) return {ok: false, msg: 'No <select> dropdown at that point.'};
   const w = wanted.trim().toLowerCase();
   const opts = Array.from(el.options);
+  const off = (o) => o.disabled || (o.parentElement.tagName === 'OPTGROUP' && o.parentElement.disabled);
   const hit = opts.find(o => o.text.trim().toLowerCase() === w)
            || opts.find(o => o.value.toLowerCase() === w)
            || opts.find(o => o.text.trim().toLowerCase().includes(w));
   if (!hit) return {ok: false, msg: 'Option not found. Options:', page: opts.map(o => o.text.trim()).slice(0, 40).join(' | ')
     + (opts.length > 40 ? ' | (and ' + (opts.length - 40) + ' more)' : '')};
+  if (off(hit)) return {ok: false, msg: 'Option not available: the page has switched it off. Nothing was chosen:', page: hit.text.trim()};
   el.selectedIndex = hit.index;  // not el.value: several options can have the same value
   el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true}));
