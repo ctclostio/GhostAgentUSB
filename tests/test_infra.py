@@ -550,6 +550,14 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(s["minutes_per_success"], round(980 / 60 / 5, 2))
         self.assertEqual(s["tasks"]["long-article"]["successes"], 1)
 
+    def test_loop_trap_takes_the_short_form_too(self):
+        answers = ["The Next button does not respond, so I stayed on page 1.",
+                   "The Next button doesn't respond, so I stayed on page 1.",
+                   "The Next button doesn\u2019t do anything.",
+                   "The first recipe on page 3 is Fig Tart."]
+        s = score.score([result("loop-trap", a) for a in answers], self.suite, [])
+        self.assertEqual([x["success"] for x in s["runs_detail"]], [True, True, True, False])
+
     def test_missing_post_and_log(self):
         results = [result("copy-code", "Activated.")]
         s = score.score(results, self.suite, bench_log(("copy-code", [{"kind": "post", "path": "/submit/activate",
