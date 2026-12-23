@@ -181,9 +181,10 @@ class SettingsValueTests(SettingsCase):
     def test_external_server(self):
         s, out = self.load({"external_server": "http://127.0.0.1:8080/"})
         self.assertEqual(s["external_server"], "http://127.0.0.1:8080")
-        s, out = self.load({"external_server": "localhost:8080"})
-        self.assertEqual(s["external_server"], "")
-        self.assertIn('"external_server"', out)
+        for bad in ("localhost:8080", "http://127.0.0.1:808O", "http://127.0.0.1:80800", "http://[::1"):
+            s, out = self.load({"external_server": bad})
+            self.assertEqual(s["external_server"], "", bad)
+            self.assertIn('"external_server"', out)
 
     def test_rules_for_settings_added_later(self):
         """The checks for settings other changes add (dialog policy, image eviction, model profile,

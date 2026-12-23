@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import shutil
+import urllib.parse
 from datetime import datetime
 
 from . import paths
@@ -233,7 +234,12 @@ def coerce_setting(key, value, default):
         if not isinstance(value, str):
             raise BadSetting("an address such as http://127.0.0.1:8080, or empty")
         value = value.strip().rstrip("/")
-        if value and not re.match(r"^https?://[^/\s]+$", value, re.I):
+        try:
+            urllib.parse.urlsplit(value).port  # raises for a port that is no number from 0 to 65535
+            good = not value or re.match(r"^https?://[^/\s]+$", value, re.I)
+        except ValueError:
+            good = False
+        if not good:
             raise BadSetting("an address such as http://127.0.0.1:8080, or empty")
         return value
     if key == "terminal_rules":
