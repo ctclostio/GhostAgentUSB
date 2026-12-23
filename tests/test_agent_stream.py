@@ -171,6 +171,16 @@ class ProxyTests(unittest.TestCase):
             AGENT._bypass_proxy_for_localhost()
             self.assertEqual(os.environ["NO_PROXY"], "127.0.0.1,localhost")
 
+    @unittest.skipIf(helpers.WINDOWS, "Windows has one variable for both spellings")
+    def test_a_lowercase_no_proxy_gets_the_local_addresses_too(self):
+        # Playwright's driver (like urllib) reads no_proxy before NO_PROXY.
+        env = {k: v for k, v in os.environ.items() if k.upper() != "NO_PROXY"}
+        env.update(no_proxy="corp.example", all_proxy="http://127.0.0.1:9")
+        with mock.patch.dict(os.environ, env, clear=True):
+            AGENT._bypass_proxy_for_localhost()
+            self.assertEqual(os.environ["no_proxy"], "corp.example,127.0.0.1,localhost")
+            self.assertTrue(urllib.request.proxy_bypass_environment("127.0.0.1:9222"))
+
 
 class ReplyHandlingTests(unittest.TestCase):
     """Agent.run when a reply has no usable tool call."""

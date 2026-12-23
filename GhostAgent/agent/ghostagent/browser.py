@@ -51,6 +51,9 @@ def _bypass_proxy_for_localhost():
         if host not in entries:
             entries.append(host)
     os.environ["NO_PROXY"] = ",".join(entries)
+    if os.name != "nt" and os.environ.get("no_proxy"):
+        # Two variables off Windows, and where both are set the lowercase one is the one that is read.
+        os.environ["no_proxy"] = os.environ["NO_PROXY"]
 
 
 def _scrub_playwright_environment():
