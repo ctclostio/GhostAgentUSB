@@ -7,7 +7,7 @@ import unittest.mock as mock
 from pathlib import Path
 
 import helpers
-from agent_support import AGENT, patch_agent
+from agent_support import AGENT, patch_agent, quiet, scratch_paths, settings
 
 
 class KeyChordTests(unittest.TestCase):
@@ -208,6 +208,18 @@ class ReaderSliceTests(unittest.TestCase):
         self.assertEqual(tool["parameters"]["required"], [])
 
 
+class WriteTextTests(unittest.TestCase):
+    def test_a_windows_line_break_is_one_enter(self):
+        # Playwright presses Enter for "\r" and for "\n", so "\r\n" typed an empty line in between.
+        b = AGENT.Browser(settings(browser="bundled"))  # not started
+        b._frame_at = lambda page, x, y: (page.main_frame, x, y)
+        b._focused_field = lambda page: ({"kind": "editor"}, None)
+        page = mock.MagicMock()
+        with patch_agent("page_js", return_value=None):
+            b._write(page, {"x": 1, "y": 1, "text": "one\r\ntwo\nthree"})
+        page.keyboard.type.assert_called_once_with("one\ntwo\nthree")
+
+
 class DownloadNameTests(unittest.TestCase):
     def test_safe_names(self):
         self.assertEqual(AGENT.safe_download_name("report.pdf"), "report.pdf")
@@ -216,6 +228,17 @@ class DownloadNameTests(unittest.TestCase):
         self.assertEqual(AGENT.safe_download_name("CON.txt"), "download-CON.txt")
         self.assertEqual(AGENT.safe_download_name(""), "download")
         self.assertLessEqual(len(AGENT.safe_download_name("x" * 400 + ".txt")), 150)
+
+    @unittest.skipIf(helpers.WINDOWS, "Windows counts characters, not bytes")
+    def test_a_long_name_in_another_script_can_be_saved(self):
+        name = AGENT.safe_download_name("\u6771" * 100 + ".pdf")  # 304 bytes; Linux allows 255
+        self.assertRegex(name, "^\u6771+[.]pdf$")
+        folder = helpers.temp_dir(self)
+        for expected in (name, name[:-4] + " (1).pdf"):
+            target = AGENT.unique_path(folder, name)
+            self.assertEqual(target.name, expected)
+            target.write_bytes(b"x")
+        self.assertEqual(AGENT.safe_download_name("\u6771" * 60 + ".pdf"), "\u6771" * 60 + ".pdf")
 
     def test_unique_paths(self):
         folder = helpers.temp_dir(self)
@@ -226,6 +249,34 @@ class DownloadNameTests(unittest.TestCase):
         self.assertEqual(second.name, "a (1).txt")
         second.write_text("2")
         self.assertEqual(AGENT.unique_path(folder, "a.txt").name, "a (2).txt")
+
+    def test_two_downloads_of_one_name_at_the_same_time(self):
+        scratch_paths(self)
+        b = AGENT.Browser(settings(browser="bundled"))
+        done = helpers.temp_dir(self)
+
+        class Download:
+            suggested_filename, url = "report.pdf", "https://example.com/report.pdf"
+
+            def __init__(self, text, meanwhile=None):
+                self.file, self.meanwhile = done / text, meanwhile
+                self.file.write_text(text)
+
+            def path(self):
+                return self.file
+
+            def failure(self):
+                return None
+
+            def save_as(self, target):
+                if self.meanwhile:  # Playwright runs the other handlers while it waits for this
+                    b._on_download(self.meanwhile)
+                Path(target).write_bytes(self.file.read_bytes())
+
+        with quiet():
+            b._on_download(Download("first", meanwhile=Download("second")))
+        saved = {p.name: p.read_text() for p in Path(AGENT.download_folder()).iterdir() if ":" not in p.name}
+        self.assertEqual(saved, {"report.pdf": "first", "report (1).pdf": "second"})
 
     def test_the_folder_is_on_this_pc(self):
         home = helpers.temp_dir(self)

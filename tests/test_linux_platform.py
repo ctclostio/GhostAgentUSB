@@ -4,6 +4,7 @@ pseudo-terminal, the helper that ends child processes when the agent is killed, 
 Everything but the spawn arguments is skipped on Windows."""
 
 import errno
+import io
 import os
 import shutil
 import signal
@@ -591,6 +592,30 @@ class ReaperTests(unittest.TestCase):
         self.assertTrue(scope["send"](victim.pid, start, signal.SIGKILL))
         self.assertEqual(victim.wait(10), -signal.SIGKILL)
 
+    def test_a_later_child_with_the_number_of_an_earlier_one_is_ended(self):
+        # Process numbers come round again (after 32768 on some systems): a child handed over under the
+        # number of one that ended long ago is the agent's too.
+        starts = [b"100", b"200"]  # when each child started, as the helper asks at each handing over
+        sent = []
+
+        def proc_stat(path, mode):
+            self.assertEqual(path, "/proc/4242/stat")
+            if sent:
+                raise FileNotFoundError(path)
+            start = starts.pop(0) if len(starts) > 1 else starts[0]
+            return io.BytesIO(b"4242 (sleep) S " + b"0 " * 18 + start + b" 0")
+
+        def killpg(pid, sig):
+            if sent:
+                raise ProcessLookupError(pid)
+            sent.append((pid, sig))
+
+        with mock.patch.object(sys, "argv", ["-c", "0.1"]), mock.patch.object(signal, "signal"), \
+                mock.patch.object(sys, "stdin", mock.Mock(buffer=[b"4242\n", b"4242\n"])), \
+                mock.patch.object(os, "chdir"), mock.patch.object(os, "killpg", killpg), mock.patch.object(os, "kill"):
+            exec(linuxsys._LINUX_REAPER_CODE, {"open": proc_stat})
+        self.assertEqual(sent, [(4242, signal.SIGTERM)])
+
     def test_bind_children_starts_the_helper(self):
         with mock.patch.object(winproc, "linux_reaper_start") as start:
             winproc.bind_children_to_this_process()
@@ -601,11 +626,14 @@ class ReaperTests(unittest.TestCase):
 
 @unittest.skipUnless(LINUX, "Linux only")
 class SleepTests(unittest.TestCase):
-    def fake_tool(self):
-        """A systemd-inhibit that notes how it was called and when it ended, and runs the command."""
+    def fake_tool(self, options="--what --who --why --mode --no-ask-password"):
+        """A systemd-inhibit that notes how it was called and when it ended, and runs the command. Like
+        the real one it lists its options with --help and refuses any other."""
         folder = helpers.temp_dir(self)
         tool = write(folder / "bin" / "systemd-inhibit",
-                     f"#!/bin/sh\necho \"$@\" > '{folder}/called'\nwhile [ \"${{1#--}}\" != \"$1\" ]; do shift; done\n"
+                     f"#!/bin/sh\n[ \"$1\" = --help ] && {{ echo '{options}'; exit 0; }}\necho \"$@\" > '{folder}/called'\n"
+                     f"while [ \"${{1#--}}\" != \"$1\" ]; do\n  case ' {options} ' in *\" ${{1%%=*}} \"*) shift;; "
+                     f"*) echo refused > '{folder}/ended'; exit 1;; esac\ndone\n"
                      f"\"$@\"\necho ended > '{folder}/ended'\n")
         tool.chmod(0o755)
         return folder
@@ -623,6 +651,18 @@ class SleepTests(unittest.TestCase):
             self.assertTrue((folder / "ended").is_file())  # ended with the block, before it returned
             with self.assertRaises(KeyError), winproc.keep_pc_awake():
                 raise KeyError("x")
+
+    def test_no_question_for_a_password_where_that_can_be_said(self):
+        # systemd 255 and older end with "unrecognized option '--no-ask-password'": sleep was not held off.
+        for options, said in (("--what --who --why --mode --no-ask-password", True), ("--what --who --why --mode", False)):
+            folder = self.fake_tool(options)
+            with mock.patch.dict(os.environ, {"PATH": f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}"}):
+                with linuxsys.linux_inhibit_sleep():
+                    self.assertTrue(helpers.wait_until(lambda: (folder / "called").is_file(), timeout=10))
+                    time.sleep(0.2)
+                    self.assertFalse((folder / "ended").exists(), options)
+                    self.assertEqual("--no-ask-password" in (folder / "called").read_text(), said)
+                self.assertEqual((folder / "ended").read_text(), "ended\n")
 
     def test_it_ends_when_the_agent_is_killed(self):
         folder = self.fake_tool()
@@ -872,7 +912,8 @@ class KeysTests(unittest.TestCase):
 
     def test_arrow_and_function_keys_are_two_codes_to_ignore(self):
         with self.keys.raw():
-            for sequence in ("\x1b[A", "\x1b[1;5C", "\x1bOP", "\x1b[15~", "\x1b[200~", "\x1bx"):
+            for sequence in ("\x1b[A", "\x1b[1;5C", "\x1bOP", "\x1b[15~", "\x1b[200~", "\x1bx",
+                             "\x1b[[A", "\x1b[[B"):  # F1 and F2 on the bare Linux console
                 self.type(sequence + "k")
                 first, second, after = self.read(3)
                 self.assertEqual((first, after), ("\xe0", "k"), sequence)
@@ -956,7 +997,10 @@ class KeysTests(unittest.TestCase):
             self.assertEqual(keys.getwch() + keys.getwch(), "ok")
             os.close(write_end)
             self.assertEqual(keys.getwch(), "\x1b")
-        self.assertEqual(linuxsys.LinuxKeys().fd, sys.stdin.fileno())
+        # Standard input by default. (Not the test runner's own: pytest puts an object without a file
+        # number there.)
+        with open(os.devnull) as stdin, mock.patch.object(sys, "stdin", stdin):
+            self.assertEqual(linuxsys.LinuxKeys().fd, stdin.fileno())
 
     def test_the_agent_reads_an_answer_through_it(self):
         # questions.read_console_line, as the agent uses it, with these keys instead of msvcrt's.

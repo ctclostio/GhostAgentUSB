@@ -107,12 +107,14 @@ def stream_chat(base, body, on_event, api_key=None):
     The HTTP read runs in a worker thread, so the main thread keeps checking STOP; on Ctrl+C the
     socket is shut down at once (the server then drops the request) and StepCancelled is raised."""
     q = queue.Queue()
-    holder = {"cancelled": False, "conn": None}
+    holder = {"cancelled": False, "conn": None, "sock": None}
     u = urllib.parse.urlsplit(base)
     https = u.scheme == "https"
     host, port = u.hostname or "127.0.0.1", u.port or (443 if https else 80)
     path = u.path.rstrip("/") + "/v1/chat/completions"
-    data = json.dumps(body).encode()
+    # Page text can hold half of an emoji (a site that cut a title in the middle of one). Written as
+    # "\ud83d" the server refuses the whole request, on every step from then on: it goes as "?".
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -124,6 +126,7 @@ def stream_chat(base, body, on_event, api_key=None):
         holder["conn"] = conn
         try:
             conn.connect()
+            holder["sock"] = conn.sock  # conn forgets it when the reply says "Connection: close"
             conn.auto_open = 0  # after a cancel, never reconnect silently
             if holder["cancelled"]:
                 return
@@ -178,7 +181,7 @@ def stream_chat(base, body, on_event, api_key=None):
         conn = holder.get("conn")
         if conn is None:
             return
-        sock = conn.sock
+        sock = holder["sock"]
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)

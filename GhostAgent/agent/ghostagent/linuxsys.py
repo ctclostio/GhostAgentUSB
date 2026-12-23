@@ -168,8 +168,8 @@ for line in sys.stdin.buffer:
         pid = int(line)
     except ValueError:
         continue
-    if pid > 1 and pid not in pids:
-        pids[pid] = started(pid)
+    if pid > 1:
+        pids[pid] = started(pid)  # a number handed over again: Linux gave it to a later child
 left = [(pid, start) for pid, start in pids.items() if send(pid, start, signal.SIGTERM)]
 end = time.monotonic() + grace
 while left and time.monotonic() < end:
@@ -221,6 +221,17 @@ def linux_reaper_add(pid):
 # Sleep
 # --------------------------------------------------------------------------------------------
 
+def _linux_inhibit_quietly(tool):
+    """["--no-ask-password"] when this systemd-inhibit knows it, else []. Older versions (255, on Ubuntu
+    24.04, for one) end with an error over an option they do not know, and they never ask anyway."""
+    try:
+        run = subprocess.run([tool, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=5, start_new_session=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return ["--no-ask-password"] if b"--no-ask-password" in run.stdout else []
+
+
 @contextlib.contextmanager
 def linux_inhibit_sleep():
     """Keep the PC from going to sleep for the length of the block (systemd-inhibit); nothing where
@@ -232,7 +243,7 @@ def linux_inhibit_sleep():
         try:
             proc = subprocess.Popen(
                 [tool, "--what=sleep:idle", "--who=GhostAgent", "--why=A task is running", "--mode=block",
-                 "--no-ask-password", "cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                 *_linux_inhibit_quietly(tool), "cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
         except (OSError, ValueError):
             proc = None
@@ -843,10 +854,12 @@ class LinuxKeys:
             return "\x1b"
         last = self._byte()
         if last == b"[":  # CSI: parameters, then one byte from @ to ~ ends it
-            for _ in range(64):
+            for n in range(64):
                 if not self._waiting(self.ESCAPE_WAIT):
                     break
                 last = self._byte()
+                if n == 0 and last == b"[":
+                    continue  # F1 to F5 on the bare Linux console: ESC [ [ and a letter from A to E
                 if not last or 0x40 <= last[0] <= 0x7E:
                     break
         elif last == b"O" and self._waiting(self.ESCAPE_WAIT):  # SS3: one more byte (F1 to F4, keypad)

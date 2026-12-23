@@ -117,9 +117,23 @@ def _call_args(call):
     return args if isinstance(args, dict) else {}
 
 
+# How the results of browser actions that were done begin (see Browser.execute), and the ones that
+# begin so although nothing was typed or chosen. Any other result is a refusal, a busy page or the like.
+DONE_RESULTS = ("Executed.", "Page: ")
+NOT_DONE_RESULTS = ("Executed. Warning: no text field", "Executed. Option not ", "Executed. No <select>")
+
+
+def _not_done(name, result):
+    """True when a browser action's result says that it was not done."""
+    if not result or name == "answer" or name in TERMINAL_TOOL_NAMES:
+        return False
+    return not result.startswith(DONE_RESULTS) or result.startswith(NOT_DONE_RESULTS)
+
+
 def step_note(n, assistant, results):
     """'<n>. <what the step did> - <the model's message, verbatim>' for the notes block. results: the
-    step's tool messages by call id (a call that was skipped or failed is marked so)."""
+    step's tool messages by call id (a call that was skipped, failed or refused is marked so: without
+    the mark, the model would take a click the user did not allow for one that happened)."""
     acts = []
     for call in assistant.get("tool_calls") or []:
         name = (call.get("function") or {}).get("name") or "?"
@@ -133,6 +147,8 @@ def step_note(n, assistant, results):
             what += " (not run)"
         elif result.startswith("Error"):
             what += " (failed)"
+        elif _not_done(name, result):
+            what += " (not done)"
         acts.append(what)
     line = f"{n}. " + ("; ".join(acts) if acts else "(no action)")
     content = str(assistant.get("content") or "").strip()

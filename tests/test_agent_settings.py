@@ -113,6 +113,19 @@ class SettingsValueTests(SettingsCase):
         s, _ = self.load({"extra_server_args": ["--n-cpu-moe", 30]})
         self.assertEqual(s["extra_server_args"], ["--n-cpu-moe", "30"])
 
+    def test_allowed_hosts_as_one_string(self):
+        for text in ("192.168.1.1, nas.local", "192.168.1.1 nas.local", "'192.168.1.1','nas.local'"):
+            s, out = self.load({"allowed_hosts": text})
+            self.assertEqual(s["allowed_hosts"], ["192.168.1.1", "nas.local"], text)
+            self.assertTrue(AGENT.host_listed("192.168.1.1", s["allowed_hosts"]))
+            self.assertEqual(out.strip(), "", text)
+
+    def test_a_quote_that_is_never_closed_is_reported(self):
+        for bad in ('--alias "my model', "'--alias"):
+            s, out = self.load({"extra_server_args": bad, "max_steps": 12})
+            self.assertEqual((s["extra_server_args"], s["max_steps"]), ([], 12), bad)
+            self.assertIn('"extra_server_args" is', out)
+
     def test_unknown_backend_warns_and_keeps_auto(self):
         s, out = self.load({"backend": "cuda", "max_steps": 12})
         self.assertEqual(s["backend"], "auto")
@@ -168,9 +181,10 @@ class SettingsValueTests(SettingsCase):
     def test_external_server(self):
         s, out = self.load({"external_server": "http://127.0.0.1:8080/"})
         self.assertEqual(s["external_server"], "http://127.0.0.1:8080")
-        s, out = self.load({"external_server": "localhost:8080"})
-        self.assertEqual(s["external_server"], "")
-        self.assertIn('"external_server"', out)
+        for bad in ("localhost:8080", "http://127.0.0.1:808O", "http://127.0.0.1:80800", "http://[::1"):
+            s, out = self.load({"external_server": bad})
+            self.assertEqual(s["external_server"], "", bad)
+            self.assertIn('"external_server"', out)
 
     def test_rules_for_settings_added_later(self):
         """The checks for settings other changes add (dialog policy, image eviction, model profile,

@@ -222,6 +222,10 @@ class HideHomeTests(unittest.TestCase):
         self.assertEqual(h(f"--model={home}/m.gguf --log '{home}'"), "--model=~/m.gguf --log '~'")
         self.assertEqual(h(f"file://{home}/page.html"), "file://~/page.html")
         self.assertEqual(h(f"first {home}/a\nthen {home}/b"), "first ~/a\nthen ~/b")
+        # The folder itself, with punctuation after it.
+        self.assertEqual(h(f"bash: line 1: {home}: Is a directory"), "bash: line 1: ~: Is a directory")
+        self.assertEqual(h(f"PATH={home}:/bin; ({home}), [{home}], {home}. Next, {home}."),
+                         "PATH=~:/bin; (~), [~], ~. Next, ~.")
         self.assertEqual(h(""), "")
         self.assertIsNone(h(None))
 
@@ -245,6 +249,7 @@ class HideHomeTests(unittest.TestCase):
         self.assertEqual(h(f"'/media/{name}/My Stick/GhostAgent/logs'"), "'/media/$USER/My Stick/GhostAgent/logs'")
         self.assertEqual(h(f"file:///run/media/{name}/GHOST/page.html"), "file:///run/media/$USER/GHOST/page.html")
         self.assertEqual(h(f"/run/media/{name}"), "/run/media/$USER")
+        self.assertEqual(h(f"ls: /run/media/{name}: Permission denied"), "ls: /run/media/$USER: Permission denied")
         for other in (f"/run/media/{name}2/GHOST", f"/srv/media/{name}/x", f"/media/other-{name}/x", f"/mnt/{name}/x",
                       f"/run/media/{name.upper()}X/x"):
             self.assertEqual(h(other), other)

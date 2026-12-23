@@ -85,6 +85,39 @@ class StreamErrorTests(unittest.TestCase):
             chat(f"http://127.0.0.1:{httpd.server_address[1]}")
         self.assertEqual(str(cm.exception), "The model server sent an unreadable reply: {not json at all")
 
+    def test_ctrl_c_cuts_a_reply_that_says_connection_close(self):
+        """http.client lets go of its socket once such a reply starts; the cancel must still reach it, or
+        the server goes on generating a reply nobody reads."""
+        cut = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                chunk = json.dumps({"choices": [{"index": 0, "delta": {"content": "word "}}]})
+                try:
+                    for _ in range(100):
+                        self.wfile.write(f"data: {chunk}\n\n".encode())
+                        time.sleep(0.05)
+                except OSError:
+                    cut.set()
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        with self.assertRaises(AGENT.StepCancelled):
+            AGENT.stream_chat(f"http://127.0.0.1:{httpd.server_address[1]}", BODY, lambda k, v: AGENT.STOP.set())
+        self.assertTrue(cut.wait(2))
+
     def test_finish_reason_and_progress(self):
         fake = helpers.start_fake_llama(self, script=[
             {"reasoning": "Looking.", "tool_calls": [{"name": "answer", "arguments": {"content": "hi"}}]},
@@ -137,6 +170,16 @@ class ProxyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             AGENT._bypass_proxy_for_localhost()
             self.assertEqual(os.environ["NO_PROXY"], "127.0.0.1,localhost")
+
+    @unittest.skipIf(helpers.WINDOWS, "Windows has one variable for both spellings")
+    def test_a_lowercase_no_proxy_gets_the_local_addresses_too(self):
+        # Playwright's driver (like urllib) reads no_proxy before NO_PROXY.
+        env = {k: v for k, v in os.environ.items() if k.upper() != "NO_PROXY"}
+        env.update(no_proxy="corp.example", all_proxy="http://127.0.0.1:9")
+        with mock.patch.dict(os.environ, env, clear=True):
+            AGENT._bypass_proxy_for_localhost()
+            self.assertEqual(os.environ["no_proxy"], "corp.example,127.0.0.1,localhost")
+            self.assertTrue(urllib.request.proxy_bypass_environment("127.0.0.1:9222"))
 
 
 class ReplyHandlingTests(unittest.TestCase):

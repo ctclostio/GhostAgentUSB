@@ -12,7 +12,8 @@ import unittest.mock as mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import helpers
-from agent_support import AGENT, patch_agent, quiet, read_jsonl, reset_stop, scratch_paths, steps_file
+from agent_support import (AGENT, StubBrowser, call, make_agent, patch_agent, quiet, read_jsonl, reset_stop,
+                           scratch_paths, steps_file)
 
 BODY = {"messages": [{"role": "user", "content": "hello"}], "stream": True}
 
@@ -113,6 +114,21 @@ class UnusualStreamTests(unittest.TestCase):
         self.assertEqual(text, "The model server sent an unreadable reply: 5")
         text = self.fails_with([b'data: ["a"]'])
         self.assertTrue(text.startswith("The model server sent an unreadable reply"), text)
+
+
+class HalfEmojiTests(unittest.TestCase):
+    def test_half_an_emoji_in_a_pages_text_ends_neither_the_task_nor_the_trace(self):
+        reset_stop(self)
+        script = [{"tool_calls": [call("reader_mode")]}, {"tool_calls": [call("answer", content="ok")]}]
+        browser = StubBrowser(results={"reader_mode": "Page: caf\u00e9 \U0001f600 cut \ud83d"})
+        agent, fake, folder = make_agent(self, script, browser=browser, trace_messages=True)
+        with quiet():
+            self.assertEqual(agent.run("read it"), "ok")
+        # llama-server's JSON parser refuses a lone surrogate, also written as an escape.
+        result = fake.chat_requests()[-1]["body"]["messages"][-2]
+        self.assertEqual((result["role"], result["content"]), ("tool", "Page: caf\u00e9 \U0001f600 cut ?"))
+        saved = json.loads((folder / "logs" / "replay" / agent.last["task_id"] / "2.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["messages"][-2]["content"], "Page: caf\u00e9 \U0001f600 cut ?")
 
 
 class TraceErrorTests(unittest.TestCase):

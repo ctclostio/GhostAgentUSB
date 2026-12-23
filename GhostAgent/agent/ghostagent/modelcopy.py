@@ -2,6 +2,7 @@
 checked against its SHA-256 while it copies."""
 
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -9,7 +10,7 @@ import shutil
 import time
 from pathlib import Path
 
-from .console import LiveLine, info, warn
+from .console import LiveLine, first_line, info, warn
 from .linuxsys import IS_LINUX, linux_disk_id, linux_is_removable
 from .paths import keep_private, pc_data_dir
 from .preflight import BUILD_SCRIPT_FILE, gb, model_path, pinned_sha256
@@ -235,12 +236,32 @@ def _hash_into(path, length, digest, progress, cancel):
 
 
 def copy_model_file(src, dest_dir, progress=None, notes=None, cancel=None):
-    """The path to load `src` from: its copy in dest_dir, made or finished now, or `src` itself when
-    the copy cannot be made. A partial copy (<name>.part) is resumed. Every byte is hashed on the way
-    and checked against the pinned SHA-256; a good copy is recorded in .verified, so later starts
-    compare only its size and time. Problems are added to `notes` as sentences for the user."""
+    """_copy_model_file, or `src` itself (with a note) when reading or writing the copy fails."""
     notes = notes if notes is not None else []
-    src, dest_dir = Path(src), Path(dest_dir)
+    src = Path(src)
+    start = progress.done if progress else 0
+    try:
+        return _copy_model_file(src, dest_dir, progress, notes, cancel)
+    except OSError as e:
+        if e.errno == errno.ENOSPC:
+            try:
+                (Path(dest_dir) / (src.name + ".part")).unlink()  # it filled the disk
+            except OSError:
+                pass
+        notes.append(f"Could not copy {src.name} to {dest_dir} ({first_line(e)}); it loads from the USB drive.")
+        if progress:
+            progress.done = start
+            progress.add(_size_of(src), skipped=True)
+        return src
+
+
+def _copy_model_file(src, dest_dir, progress, notes, cancel):
+    """The path to load `src` from: its copy in dest_dir, made or finished now, or `src` itself when
+    there is no room for it. A partial copy (<name>.part) is resumed when the file has a pinned
+    SHA-256 to check the whole against. Every byte is hashed on the way and checked against that
+    SHA-256; a good copy is recorded in .verified, so later starts compare only its size and time.
+    Problems are added to `notes` as sentences for the user."""
+    dest_dir = Path(dest_dir)
     dst = dest_dir / src.name
     size = src.stat().st_size
     if _same_file(src, dst):
@@ -275,7 +296,7 @@ def copy_model_file(src, dest_dir, progress=None, notes=None, cancel=None):
     part = dest_dir / (src.name + ".part")
     for attempt in (1, 2):
         have = part.stat().st_size if part.exists() else 0
-        if have > size:
+        if have > size or (have and not want):  # without a sum, a part of another version would go unnoticed
             part.unlink()
             have = 0
         if free_bytes(dest_dir) < size - have + 2 * 2**30:
@@ -367,14 +388,15 @@ def decide_model_copy(settings, interactive=True):
     if isinstance(value, bool):
         return value
     pc = read_pc_settings()
-    if isinstance(pc.get("copy_model_to_pc"), bool):
-        return pc["copy_model_to_pc"]
     files = [model_path(settings, "model"), model_path(settings, "mmproj")]
+    dest = model_cache_dir()
+    if isinstance(pc.get("copy_model_to_pc"), bool):
+        # (A yes was about a slower drive: a model already on this PC's disk gains nothing from a copy.)
+        return pc["copy_model_to_pc"] and not same_drive(files[0], dest)
     try:
         total = sum(f.stat().st_size for f in files)
     except OSError:
         return False
-    dest = model_cache_dir()
     if same_drive(files[0], dest):
         return False  # already on this PC's disk
     if all(_size_of(dest / f.name) == _size_of(f) for f in files):
@@ -421,9 +443,17 @@ def model_files(settings, copy=None, progress=None, notes=None, cancel=None):
             old.parent.rmdir()
         except OSError:
             pass
-    keep_private(dest)
-    dest.mkdir(parents=True, exist_ok=True)
     own_line = progress is None
+    try:
+        keep_private(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        note = f"Could not make the folder {dest} ({first_line(e)}); the model loads from the USB drive."
+        if notes is not None:
+            notes.append(note)
+        if own_line:
+            warn(note)
+        return files
     if own_line:
         progress = Progress(sum(f.stat().st_size for f in files), "copying the model to this PC", console_progress())
     notes = [] if notes is None else notes

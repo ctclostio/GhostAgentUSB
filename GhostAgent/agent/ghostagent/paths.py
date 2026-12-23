@@ -218,6 +218,11 @@ def _home_pattern(home):
     return _HOME_FORMS[home]
 
 
+# What may follow a folder's name where a log names just that folder: the rest of a path, a quote, a
+# space, or punctuation ("bash: /home/<name>: Is a directory"). Not a dot in the middle of a longer
+# name (/home/<name>.bak).
+_FOLDER_ENDS = r"""(?=[\\/"'\s:;,)\]}>|]|\.?(?:\s|$))"""
+
 _MOUNT_OWNER = {}
 
 
@@ -232,7 +237,7 @@ def _hide_mount_owner(text):
             name = pwd.getpwuid(uid).pw_name
         except (ImportError, KeyError, OSError):
             name = os.environ.get("USER") or ""
-        _MOUNT_OWNER[uid] = re.compile(f"(?<![\\w.~-])(/(?:run/)?media/){re.escape(name)}(?=[\\\\/\"'\\s]|$)") if name else None
+        _MOUNT_OWNER[uid] = re.compile(f"(?<![\\w.~-])(/(?:run/)?media/){re.escape(name)}{_FOLDER_ENDS}") if name else None
     pattern = _MOUNT_OWNER[uid]
     return pattern.sub(r"\1$USER", text) if pattern else text
 
@@ -250,8 +255,8 @@ def hide_home(text):
     pattern = _home_pattern(home)
     if os.name != "nt":
         # Not in the middle of a longer path or name (/var/home/<name>, backup/home/<name>).
-        return re.sub(f"(?<![\\w.~-])(?:{pattern})(?=[\\\\/\"'\\s]|$)", "~", text)
-    return re.sub(f"(?:{pattern})(?=[\\\\/\"'\\s]|$)", "%USERPROFILE%", text, flags=re.I)
+        return re.sub(f"(?<![\\w.~-])(?:{pattern}){_FOLDER_ENDS}", "~", text)
+    return re.sub(f"(?:{pattern}){_FOLDER_ENDS}", "%USERPROFILE%", text, flags=re.I)
 
 
 def hide_home_in_file(path):
