@@ -29,9 +29,9 @@ from .modelclient import StepCancelled, ctrl_c_stops_task
 from .pagehelpers import (BUSY_RESULT, PageBusy, READER_JS_SECONDS, STALL_ALERT, StallDetector, action_signature,
                           mark_of_the_web, observation_footer, observation_header, page_js, page_title, reader_slice,
                           safe_download_name, size_text, title_is_address, unique_path, with_alert)
-from .pagejs import (FIELD_VALUE_JS, FOCUSED_FIELD_JS, FOCUSED_FRAME_JS, FOCUSED_LABEL_JS, FOCUSED_SECRET_JS, LABEL_JS,
-                     METRICS_JS, OVERLAY_JS, QUIET_JS, READER_JS, SCROLL_PROBE_JS, SECRET_AT_JS, SELECT_JS,
-                     SELECT_OPTIONS_JS, SIGNATURE_JS)
+from .pagejs import (FIELD_VALUE_JS, FOCUSED_FIELD_JS, FOCUSED_FRAME_JS, FOCUSED_LABEL_JS, FOCUSED_SECRET_JS,
+                     FRAME_AT_JS, LABEL_JS, METRICS_JS, OVERLAY_JS, QUIET_JS, READER_JS, SCROLL_PROBE_JS, SECRET_AT_JS,
+                     SELECT_JS, SELECT_OPTIONS_JS, SIGNATURE_JS)
 from .paths import download_folder, hide_home, log_only, pc_data_dir, screenshots_dir
 from .questions import _keyboard, ask_console, ask_yes_no
 from .runstate import STOP
@@ -1588,9 +1588,7 @@ class Browser:
         """Follow a viewport point down into iframes. Returns (frame, x, y) in that frame's coordinates."""
         frame = page.main_frame
         for _ in range(5):
-            el = page_js(frame, "([x, y]) => { const e = document.elementFromPoint(x, y); "
-                                "return e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME') ? e : null; }",
-                         [x, y], handle=True).as_element()
+            el = page_js(frame, FRAME_AT_JS, [x, y], handle=True).as_element()
             if el is None:
                 break
             child = el.content_frame()
@@ -1916,6 +1914,8 @@ class Browser:
             frame, fx, fy = self._frame_at(page, px, py)
             res = page_js(frame, SELECT_JS, [fx, fy, str(args.get("option", ""))]) or {}
             note = res.get("msg", "")
+            if res.get("page"):
+                note += " " + untrusted(res["page"])
             if res.get("ok") is False:
                 # No such dropdown or option: nothing was chosen, so the step's later calls (say, a
                 # click on Submit) must not go ahead as if it had been.

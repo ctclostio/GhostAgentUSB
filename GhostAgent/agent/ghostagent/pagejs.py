@@ -82,7 +82,7 @@ READER_JS = r"""() => {
       const rows = [];
       for (const tr of el.rows) {
         if (hidden(tr)) continue;
-        const cells = Array.from(tr.cells).map(c => one(kids(c)).replace(/\|/g, '\\|'));
+        const cells = Array.from(tr.cells).filter(c => !hidden(c)).map(c => one(kids(c)).replace(/\|/g, '\\|'));
         if (!cells.some(Boolean)) continue;
         rows.push('| ' + cells.join(' | ') + ' |');
         if (rows.length === 1) rows.push('|' + cells.map(() => ' --- |').join(''));
@@ -116,21 +116,37 @@ READER_CHUNK = 8000      # characters reader_mode returns per call unless asked 
 READER_MAX_CHUNK = 16000
 
 # The state of a page that an action can change, for "The page did not change." and the stall
-# check: the address, the scroll position and page height, the text (including same-origin frames),
-# the focused element and the form fields (password fields only by their length).
+# check: the address, the scroll position and page height, the text, the focused element and the form
+# fields (password fields only by their length). Text and fields include same-origin frames and open
+# shadow roots (innerText and querySelectorAll stop at those by themselves).
 SIGNATURE_JS = r"""() => {
   const se = document.scrollingElement || document.documentElement;
   let a = document.activeElement;
   while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-  const textOf = (doc) => (doc && doc.body ? doc.body.innerText || '' : '');
-  let text = textOf(document);
-  for (const f of document.querySelectorAll('iframe, frame')) {
-    if (text.length >= 20000) break;
-    try { text += '\n' + textOf(f.contentDocument); } catch (e) { /* another origin */ }
+  const roots = [document];
+  for (let i = 0; i < roots.length && i < 1000; i++) {
+    for (const e of roots[i].querySelectorAll('*')) {
+      if (e.shadowRoot) roots.push(e.shadowRoot);
+      if (e.tagName !== 'IFRAME' && e.tagName !== 'FRAME') continue;
+      try { if (e.contentDocument) roots.push(e.contentDocument); } catch (err) { /* another origin */ }
+    }
+  }
+  const textOf = (root) => {
+    if (root.nodeType === 9) return root.body ? root.body.innerText || '' : '';
+    let s = '';
+    for (const e of root.children) {  // a shadow root has no innerText of its own
+      if (e.tagName !== 'STYLE' && e.tagName !== 'SCRIPT' && getComputedStyle(e).display !== 'none') s += (e.innerText || '') + '\n';
+    }
+    return s;
+  };
+  let text = '';
+  const inputs = [];
+  for (const root of roots) {
+    if (text.length < 20000) text += textOf(root) + '\n';
+    if (inputs.length < 500) inputs.push(...Array.from(root.querySelectorAll('input, select, textarea')).slice(0, 500));
   }
   const fields = [];
-  for (const e of document.querySelectorAll('input, select, textarea')) {
-    if (fields.length >= 500) break;
+  for (const e of inputs.slice(0, 500)) {
     const t = (e.type || '').toLowerCase();
     const ac = (e.getAttribute('autocomplete') || '').toLowerCase();
     if (t === 'checkbox' || t === 'radio') fields.push(e.checked ? '1' : '0');
@@ -176,33 +192,7 @@ METRICS_JS = r"""() => {
           sw: se ? se.scrollWidth : innerWidth, sh: se ? se.scrollHeight : innerHeight};
 }"""
 
-SELECT_JS = """([x, y, wanted]) => {
-  let el = document.elementFromPoint(x, y);
-  if (el && el.tagName === 'LABEL' && el.control) el = el.control;
-  while (el && el.tagName !== 'SELECT') el = el.parentElement;
-  if (!el) return {ok: false, msg: 'No <select> dropdown at that point.'};
-  const w = wanted.trim().toLowerCase();
-  const opts = Array.from(el.options);
-  const hit = opts.find(o => o.text.trim().toLowerCase() === w)
-           || opts.find(o => o.value.toLowerCase() === w)
-           || opts.find(o => o.text.trim().toLowerCase().includes(w));
-  if (!hit) return {ok: false, msg: 'Option not found. Options: ' + opts.map(o => o.text.trim()).slice(0, 40).join(' | ')};
-  el.value = hit.value;
-  el.dispatchEvent(new Event('input', {bubbles: true}));
-  el.dispatchEvent(new Event('change', {bubbles: true}));
-  return {ok: true, msg: 'Selected "' + hit.text.trim() + '".'};
-}"""
-
-
-SELECT_OPTIONS_JS = """([x, y]) => {
-  let el = document.elementFromPoint(x, y);
-  if (el && el.tagName === 'LABEL' && el.control) el = el.control;
-  while (el && el.tagName !== 'SELECT') el = el.parentElement;
-  if (!el || el.multiple) return null;
-  return Array.from(el.options).slice(0, 60).map(o => o.text.trim() + (o.selected ? ' (selected)' : ''));
-}"""
-
-# Shared by the checks below: the element at a point (through open shadow roots, and from a label to
+# Shared by the scripts below: the element at a point (through open shadow roots, and from a label to
 # its field), the next element up (leaving a shadow root through its host), and whether a field is
 # for a password or a one-time code.
 _ELEMENT_JS = """
@@ -225,11 +215,49 @@ _ELEMENT_JS = """
   };
 """
 
+# Chooses an option. msg is the agent's own words; page holds the options' texts, which the page wrote.
+SELECT_JS = "([x, y, wanted]) => {" + _ELEMENT_JS + """
+  let el = deepAt(x, y);
+  while (el && el.tagName !== 'SELECT') el = up(el);
+  if (!el) return {ok: false, msg: 'No <select> dropdown at that point.'};
+  const w = wanted.trim().toLowerCase();
+  const opts = Array.from(el.options);
+  const off = (o) => o.disabled || (o.parentElement.tagName === 'OPTGROUP' && o.parentElement.disabled);
+  const hit = opts.find(o => o.text.trim().toLowerCase() === w)
+           || opts.find(o => o.value.toLowerCase() === w)
+           || opts.find(o => o.text.trim().toLowerCase().includes(w));
+  if (!hit) return {ok: false, msg: 'Option not found. Options:', page: opts.map(o => o.text.trim()).slice(0, 40).join(' | ')
+    + (opts.length > 40 ? ' | (and ' + (opts.length - 40) + ' more)' : '')};
+  if (off(hit)) return {ok: false, msg: 'Option not available: the page has switched it off. Nothing was chosen:', page: hit.text.trim()};
+  el.selectedIndex = hit.index;  // not el.value: several options can have the same value
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return {ok: true, msg: 'Selected', page: hit.text.trim()};
+}"""
+
+
+SELECT_OPTIONS_JS = "([x, y]) => {" + _ELEMENT_JS + """
+  let el = deepAt(x, y);
+  while (el && el.tagName !== 'SELECT') el = up(el);
+  if (!el || el.multiple) return null;
+  const more = el.options.length - 60;
+  return Array.from(el.options).slice(0, 60).map(o => o.text.trim() + (o.selected ? ' (selected)' : ''))
+    .concat(more > 0 ? ['(and ' + more + ' more)'] : []);
+}"""
+
+# The frame element (iframe or frame) at a point, or null.
+FRAME_AT_JS = "([x, y]) => {" + _ELEMENT_JS + """
+  const e = deepAt(x, y);
+  return e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME') ? e : null;
+}"""
+
 # The words on a button or link (clickable: the element or the closest clickable one above it), and on
 # the button that Enter in a form field would press (submitLabel).
 _LABEL_FNS_JS = """
   const words = (e) => [e.innerText, e.value, e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt')]
-      .filter(v => typeof v === 'string' && v.trim()).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 150);
+      .filter(v => typeof v === 'string' && v.trim()).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 150)
+      || Array.from(e.querySelectorAll('img[alt], svg title'), i => i.alt || i.textContent).join(' ')  // only an icon
+          .replace(/\\s+/g, ' ').trim().slice(0, 150);
   const SEL = 'button, a, [role=button], [role=menuitem], input[type=submit], input[type=button], input[type=reset], input[type=image]';
   const clickable = (e) => {
     let t = e;
@@ -239,7 +267,9 @@ _LABEL_FNS_JS = """
   const submitLabel = (e) => {
     const form = e.form || (e.closest && e.closest('form'));
     if (!form) return null;
-    const b = form.querySelector('button[type=submit], button:not([type]), input[type=submit], input[type=image]');
+    // Not form.querySelector: a button elsewhere on the page can belong to the form (its form attribute).
+    const b = Array.from(form.getRootNode().querySelectorAll('button[type=submit], button:not([type]), input[type=submit], input[type=image]'))
+        .find(b => b.form === form);
     return b ? words(b) || null : null;
   };
 """
