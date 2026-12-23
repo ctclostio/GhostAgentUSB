@@ -252,7 +252,9 @@ FRAME_AT_JS = "([x, y]) => {" + _ELEMENT_JS + """
 # the button that Enter in a form field would press (submitLabel).
 _LABEL_FNS_JS = """
   const words = (e) => [e.innerText, e.value, e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt')]
-      .filter(v => typeof v === 'string' && v.trim()).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 150);
+      .filter(v => typeof v === 'string' && v.trim()).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 150)
+      || Array.from(e.querySelectorAll('img[alt], svg title'), i => i.alt || i.textContent).join(' ')  // only an icon
+          .replace(/\\s+/g, ' ').trim().slice(0, 150);
   const SEL = 'button, a, [role=button], [role=menuitem], input[type=submit], input[type=button], input[type=reset], input[type=image]';
   const clickable = (e) => {
     let t = e;
@@ -262,7 +264,9 @@ _LABEL_FNS_JS = """
   const submitLabel = (e) => {
     const form = e.form || (e.closest && e.closest('form'));
     if (!form) return null;
-    const b = form.querySelector('button[type=submit], button:not([type]), input[type=submit], input[type=image]');
+    // Not form.querySelector: a button elsewhere on the page can belong to the form (its form attribute).
+    const b = Array.from(form.getRootNode().querySelectorAll('button[type=submit], button:not([type]), input[type=submit], input[type=image]'))
+        .find(b => b.form === form);
     return b ? words(b) || null : null;
   };
 """

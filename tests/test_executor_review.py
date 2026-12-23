@@ -147,6 +147,17 @@ class SelectReviewTests(SiteBrowserCase):
                           y=round((box["y"] + 40) / b.h * 1000))
         self.assertIn(AGENT.RISKY_REFUSAL, result)
 
+    def test_a_risky_button_that_is_only_an_icon(self):
+        b = self.start("/fixtures/long.html")
+        self.add(b, "<button id=x style='width:80px;height:40px'><img alt='Delete' width=20 height=20></button>")
+        self.assertIn(AGENT.RISKY_REFUSAL, self.click(b, "#x", "bin"))
+
+    def test_enter_where_the_submit_button_is_outside_the_form(self):
+        b = self.start("/fixtures/long.html")
+        self.add(b, "<form id=f><input id=q></form><button form=f>Delete account</button>")
+        result = self.act(b, "write", element="name", text="me", press_enter=True, **self.at(b, "#q"))
+        self.assertIn(AGENT.RISKY_REFUSAL, result)
+
 
 class ChangeCheckReviewTests(SiteBrowserCase):
     """"The page did not change." is only said when it did not, inside shadow roots and frames too."""
