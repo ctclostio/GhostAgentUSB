@@ -854,10 +854,12 @@ class LinuxKeys:
             return "\x1b"
         last = self._byte()
         if last == b"[":  # CSI: parameters, then one byte from @ to ~ ends it
-            for _ in range(64):
+            for n in range(64):
                 if not self._waiting(self.ESCAPE_WAIT):
                     break
                 last = self._byte()
+                if n == 0 and last == b"[":
+                    continue  # F1 to F5 on the bare Linux console: ESC [ [ and a letter from A to E
                 if not last or 0x40 <= last[0] <= 0x7E:
                     break
         elif last == b"O" and self._waiting(self.ESCAPE_WAIT):  # SS3: one more byte (F1 to F4, keypad)

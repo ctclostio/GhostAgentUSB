@@ -887,7 +887,8 @@ class KeysTests(unittest.TestCase):
 
     def test_arrow_and_function_keys_are_two_codes_to_ignore(self):
         with self.keys.raw():
-            for sequence in ("\x1b[A", "\x1b[1;5C", "\x1bOP", "\x1b[15~", "\x1b[200~", "\x1bx"):
+            for sequence in ("\x1b[A", "\x1b[1;5C", "\x1bOP", "\x1b[15~", "\x1b[200~", "\x1bx",
+                             "\x1b[[A", "\x1b[[B"):  # F1 and F2 on the bare Linux console
                 self.type(sequence + "k")
                 first, second, after = self.read(3)
                 self.assertEqual((first, after), ("\xe0", "k"), sequence)
