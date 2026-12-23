@@ -113,6 +113,13 @@ class SettingsValueTests(SettingsCase):
         s, _ = self.load({"extra_server_args": ["--n-cpu-moe", 30]})
         self.assertEqual(s["extra_server_args"], ["--n-cpu-moe", "30"])
 
+    def test_allowed_hosts_as_one_string(self):
+        for text in ("192.168.1.1, nas.local", "192.168.1.1 nas.local", "'192.168.1.1','nas.local'"):
+            s, out = self.load({"allowed_hosts": text})
+            self.assertEqual(s["allowed_hosts"], ["192.168.1.1", "nas.local"], text)
+            self.assertTrue(AGENT.host_listed("192.168.1.1", s["allowed_hosts"]))
+            self.assertEqual(out.strip(), "", text)
+
     def test_a_quote_that_is_never_closed_is_reported(self):
         for bad in ('--alias "my model', "'--alias"):
             s, out = self.load({"extra_server_args": bad, "max_steps": 12})

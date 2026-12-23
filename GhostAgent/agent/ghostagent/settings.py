@@ -272,6 +272,8 @@ def coerce_setting(key, value, default):
             raise BadSetting("a number")
         return number
     if isinstance(default, list):
+        if isinstance(value, str) and key == "allowed_hosts":
+            return [h for h in re.split(r"[\s,;\"']+", value) if h]
         if isinstance(value, str):
             # Windows rules: backslashes in paths stay as they are; quotes only group the words.
             try:
