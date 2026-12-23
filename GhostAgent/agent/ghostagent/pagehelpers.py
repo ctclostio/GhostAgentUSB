@@ -245,7 +245,8 @@ WINDOWS_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *[f"COM{i}" for i in range
 
 def safe_download_name(name):
     """A download's suggested name as a plain Windows file name: no folders, no characters Windows
-    forbids, no reserved device names, at most 150 characters."""
+    forbids, no reserved device names, at most 150 characters (and, off Windows, few enough bytes:
+    Linux allows 255 in a name, and one character can take up to 4)."""
     name = re.split(r"[\\/]", str(name or ""))[-1]
     name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name)
     # Direction marks could make "invoice<RLO>fdp.exe" look like a PDF in Explorer.
@@ -253,7 +254,12 @@ def safe_download_name(name):
     stem, ext = os.path.splitext(name)
     if not stem or stem.split(".")[0].upper() in WINDOWS_RESERVED_NAMES:
         stem = "download" + ("-" + stem if stem else "")
-    return (stem[:150 - len(ext[:20])] + ext[:20]) or "download"
+    ext = ext[:20]
+    stem = stem[:150 - len(ext)]
+    if os.name != "nt":
+        room = 240 - len(ext.encode("utf-8", "replace"))  # leaves some for unique_path's " (1)"
+        stem = stem.encode("utf-8", "replace")[:room].decode("utf-8", "ignore")
+    return (stem + ext) or "download"
 
 
 def unique_path(folder, name, taken=()):

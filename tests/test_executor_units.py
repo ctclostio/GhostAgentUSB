@@ -217,6 +217,17 @@ class DownloadNameTests(unittest.TestCase):
         self.assertEqual(AGENT.safe_download_name(""), "download")
         self.assertLessEqual(len(AGENT.safe_download_name("x" * 400 + ".txt")), 150)
 
+    @unittest.skipIf(helpers.WINDOWS, "Windows counts characters, not bytes")
+    def test_a_long_name_in_another_script_can_be_saved(self):
+        name = AGENT.safe_download_name("\u6771" * 100 + ".pdf")  # 304 bytes; Linux allows 255
+        self.assertRegex(name, "^\u6771+[.]pdf$")
+        folder = helpers.temp_dir(self)
+        for expected in (name, name[:-4] + " (1).pdf"):
+            target = AGENT.unique_path(folder, name)
+            self.assertEqual(target.name, expected)
+            target.write_bytes(b"x")
+        self.assertEqual(AGENT.safe_download_name("\u6771" * 60 + ".pdf"), "\u6771" * 60 + ".pdf")
+
     def test_unique_paths(self):
         folder = helpers.temp_dir(self)
         first = AGENT.unique_path(folder, "a.txt")
