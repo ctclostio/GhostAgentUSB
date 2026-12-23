@@ -1,11 +1,11 @@
 # Benchmark and test tools
 
-Everything here runs with the stick's Python (`python\python.exe -I ...`), uses only the standard
-library (plus Playwright for browser tests), and talks only to 127.0.0.1. None of it needs a GPU or
-a model file.
+Everything here runs from the repo root with the stick's Python (`GhostAgent\python\python.exe -I ...`),
+uses only the standard library (plus Playwright for browser tests), and talks only to 127.0.0.1. None
+of it needs a GPU or a model file.
 
-On Linux the commands are the same with the Linux build's Python and forward slashes, from the repo
-root: `GhostAgent/linux/python/bin/python3.14 -I tools/bench/replay.py ...`
+On Linux the commands are the same with the Linux build's Python and forward slashes:
+`GhostAgent/linux/python/bin/python3.14 -I tools/bench/replay.py ...`
 (`run-benchmark.sh` at the repo root does that for a suite run).
 
 | File | What it is |
@@ -37,11 +37,11 @@ the agent's results, the site's log and the score as JSON.
 
 The same steps by hand:
 
-1. Start the site: `python\python.exe -I tools\bench\bench_server.py --log logs\bench-server.jsonl`
+1. Start the site: `GhostAgent\python\python.exe -I tools\bench\bench_server.py --log GhostAgent\logs\bench-server.jsonl`
    (use a new log file for every suite run; without `--log`, each server start gets its own
    time-stamped file in the logs folder)
 2. Run the agent headless over `suite.json` (one result line per task: `name, task_id, answer, outcome, steps, wall_s, s_per_step`).
-3. Score it: `python\python.exe -I tools\bench\score.py --results logs\bench.jsonl --bench-log logs\bench-server.jsonl [--steps logs\steps-YYYYMMDD.jsonl]`
+3. Score it: `GhostAgent\python\python.exe -I tools\bench\score.py --results GhostAgent\logs\bench.jsonl --bench-log GhostAgent\logs\bench-server.jsonl [--steps GhostAgent\logs\steps-YYYYMMDD.jsonl]`
 
 Every task starts at `/start/<name>`, which resets the server's state, opens a new run in its log and
 redirects to the task's first page. That is how server events are matched to agent results, so a
@@ -86,8 +86,8 @@ Inside `<step>.json`, each image part keeps its normal shape, but its URL is jus
 `{"type": "image_url", "image_url": {"url": "7-3.png"}}`. `replay.write_step()` is the reference
 writer. Run, for example:
 
-    python\python.exe -I tools\bench\replay.py --replay-dir logs\replay --url http://127.0.0.1:18931 ^
-        --api-key KEY --mode both --server-log logs\llama-server-X.log --server-pid PID --label baseline
+    GhostAgent\python\python.exe -I tools\bench\replay.py --replay-dir GhostAgent\logs\replay --url http://127.0.0.1:18931 ^
+        --api-key KEY --mode both --server-log GhostAgent\logs\llama-server-X.log --server-pid PID --label baseline
 
 `--mode prompt` sends each step with `max_tokens` 1 (prompt cost only); `--mode full` sends it as
 recorded with a fixed `--seed`. Results go to a JSONL file and a `.summary.json` beside it.
@@ -104,10 +104,11 @@ faster than a real run.
 
 `grounding.py` answers one question: does the model click where it means to, also at the edges of
 the screenshot? It is the check DECISIONS.md asks for before a llama.cpp version or a model is
-adopted. It needs a running model server (the agent's own, or any OpenAI-compatible llama-server)
+adopted. It needs a running model server (the agent's own, whose key the console shows only with
+`web_ui` on, or any OpenAI-compatible llama-server)
 and the bundled Chromium:
 
-    python\python.exe -I tools\bench\grounding.py --url http://127.0.0.1:18931 --api-key KEY --label b12359 --repeats 3 --seed 1
+    GhostAgent\python\python.exe -I tools\bench\grounding.py --url http://127.0.0.1:18931 --api-key KEY --label b12359 --repeats 3 --seed 1
 
 It takes one screenshot of `site\grounding.html` (a mail screen with 37 named targets at fixed
 pixels; 17 of them touch the border of the page area) at the agent's page size, and asks for each

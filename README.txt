@@ -24,7 +24,7 @@ WHAT IT IS
   description; DECISIONS.md explains why the model server runs the way it does.
 
 WHAT IT NEEDS
-  - Windows 10 or 11, 64-bit.
+  - Windows 10 or 11, 64-bit. (For Linux, see "On Linux" in README.md.)
   - Free RAM for the model: about 22 GB (fast), 19 GB (accurate) or 40 GB (fast-q8).
     64 GB of RAM in total is recommended. The agent warns you before loading when the
     PC has too little.
@@ -84,6 +84,7 @@ USING IT
     /new        start a new conversation (earlier tasks are kept only as a short summary)
     /copy       copy the last answer to the clipboard
     /forget-pc  remove what GhostAgent keeps on this PC (see PRIVACY)
+    /terminal off  (Linux) take back your yes to terminal commands (see README.md)
     /help       the short help
     /quit       exit (or just close the window). With your own Chrome or Edge, the
                 browser and the agent's window stay open.
@@ -128,9 +129,11 @@ SPEED (WHAT TO EXPECT)
   - The median task took about 26 steps, and a 40-step task took 16 to 21 minutes.
   - Loading the model took about 5 minutes from the USB drive and 10-25 seconds from a
     copy on the PC.
-  Version 0.2.0 changes how the model server reuses its earlier work, which should make
-  long tasks faster, but that has not been measured yet. New numbers will be measured
-  and this section updated.
+  Measured with version 0.2.0 (November 2026), on a desktop whose GPU was held to the
+  laptop's 8 GB: 6.7 seconds per step on average instead of 9.5 with the defaults from
+  before the benchmark, mostly because the model server reuses more of its earlier work.
+  A laptop's CPU is slower than that desktop's, so its steps take longer; "Run
+  benchmark.cmd" measures this PC.
   The accurate profile is several times slower per step: in a first check on a desktop
   held to an 8 GB GPU budget, about 7 times as slow as fast (4.5 times with
   "reasoning_effort": "medium"). Laptops are slower than that desktop.

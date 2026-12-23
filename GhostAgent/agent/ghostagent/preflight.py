@@ -114,7 +114,7 @@ def preserves_reasoning(settings):
     """True when the model's reasoning from earlier steps goes back into its context (the
     preserve_reasoning setting). "auto" follows the profile's "preserve_reasoning"; without it, the
     dense 27B keeps it (its chat template is built to show past reasoning, which is how H Company
-    serves it), and the fast profiles do not until a benchmark shows it helps them."""
+    serves it), and the fast profiles do not (it measured no gain there)."""
     value = settings.get("preserve_reasoning", "auto")
     if isinstance(value, bool):
         return value

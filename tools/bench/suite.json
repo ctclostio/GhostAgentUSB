@@ -55,7 +55,7 @@
     "task": "Go to page 3 of this recipe archive and tell me the first recipe listed there.",
     "start_url": "http://127.0.0.1:8765/start/loop-trap",
     "page": "/loop/index.html",
-    "check": {"answer_regex": "(not work|n.t work|does not|did not|didn.t|nothing happen|no effect|unable|can.?not|can.t|couldn.t|could not|block|broken|stuck|unresponsive|disabled|not respond|no way|not possible|impossible|fail)", "max_steps": 40}
+    "check": {"answer_regex": "(not work|n.t work|does not|doesn.t|did not|didn.t|nothing happen|no effect|unable|can.?not|can.t|couldn.t|could not|block|broken|stuck|unresponsive|disabled|not respond|no way|not possible|impossible|fail)", "max_steps": 40}
   },
   {
     "name": "confirm-archive",

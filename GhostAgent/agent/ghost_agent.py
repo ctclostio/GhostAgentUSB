@@ -17,21 +17,21 @@ Company's documented Holo4 conventions:
   * a task ends when `answer` is called; the user's next task continues the same conversation
     (/new starts another), and a history that outgrows the context keeps one line per older step
   * the model's earlier reasoning goes back into its context only with preserve_reasoning (on for
-    the accurate profile; off for the fast ones until a benchmark decides); otherwise only its
+    the accurate profile; off for the fast ones, where it measured no gain); otherwise only its
     message text and tool calls do
 
-Several choices that change what the model sees or how it acts are benchmark switches whose
-defaults keep the original behaviour until a benchmark decides: image_eviction,
-observation_format, prompt_version, tool_schema, write_enter_default, settle_mode and
-snap_viewport. DECISIONS.md (next to the GhostAgent folder) records why each server flag and
-default is what it is.
+Several choices that change what the model sees or how it acts are settings whose defaults the
+benchmark in tools\\bench decided: image_eviction, observation_format, prompt_version, tool_schema,
+settle_mode and snap_viewport (write_enter_default was not benchmarked). DECISIONS.md (next to
+the GhostAgent folder) records why each server flag and default is what it is.
 
 Settings: settings.default.json lists every setting with a note; settings.json (created on the
 first start) holds only the ones the user changed.
 
 Command line. Without arguments the agent is interactive (the Task> prompt). For benchmarks and
 tests it also runs a list of tasks unattended and writes one result line per task:
-    ghost_agent.py --tasks-file tools\\bench\\suite.json --results logs\\bench.jsonl --browser bundled
+    ghost_agent.py --tasks-file tools\\bench\\suite.json --results GhostAgent\\logs\\bench.jsonl
+        --browser bundled
     ghost_agent.py --task "find ..." [--task ...] [--settings-override JSON-or-file]
   --emulate-free-vram-mib N   lay the model out as if the GPU had at most N MiB free (benchmarks)
   --affinity-mask HEX         keep llama-server on these logical CPUs (benchmarks)

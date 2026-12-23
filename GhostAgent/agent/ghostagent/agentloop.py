@@ -85,8 +85,8 @@ class Agent:
         # stuck in a low-power state (it does nothing anywhere else).
         self.gpu_watch = LinuxGpuWatch()
         self.gpu_watch.active = self.gpu_watch.active and getattr(server, "proc", None) is not None
-        # The last task: task_id, steps, outcome (answer|error|cancelled|max_steps), wall_s, and the
-        # outcome the model gave with its answer (tool_schema "h"), if any.
+        # The last task: task_id, steps, outcome (answer|error|cancelled|max_steps|blocked), wall_s,
+        # and the outcome the model gave with its answer (tool_schema "h"), if any.
         self.last = None
 
     def new_conversation(self):

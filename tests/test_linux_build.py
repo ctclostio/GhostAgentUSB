@@ -10,6 +10,7 @@ Meant to live in tests/ (it imports tests/helpers.py). Skipped on Windows, where
 tests\\test_build_script.py covers the Windows build.
 """
 
+import contextlib
 import hashlib
 import http.server
 import importlib.util
@@ -261,6 +262,40 @@ class DownloadTests(BuildCase):
         self.assertIn("differs from the pinned version", str(cm.exception))
         self.assertIn(sha256(b"tampered"), str(cm.exception))
         self.assertEqual(list(self.b.CACHE.iterdir()), [])
+
+    def test_a_stalled_download_keeps_what_it_fetched(self):
+        # curl's own --retry empties the file again after a stall and starts over, so 15 GB of a
+        # model could be lost at once. The build's loop resumes from the bytes on disk instead.
+        data = os.urandom(600000)
+        released = threading.Event()
+        self.addCleanup(released.set)
+
+        srv = FileServer(self, {"/a.bin": data})
+        plain = srv.httpd.RequestHandlerClass.do_GET
+
+        def do_GET(handler):
+            if handler.headers.get("Range"):
+                return plain(handler)
+            srv.requests.append((handler.path, None))
+            handler.send_response(200)
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data[:200000])
+            handler.wfile.flush()
+            released.wait(30)
+
+        srv.httpd.RequestHandlerClass.do_GET = do_GET
+        # The build's own curl arguments, with a stall noticed after 1 second instead of 60.
+        curl = self.tmp / "curl"
+        curl.write_text('#!/bin/sh\nfor a do shift; [ "$a" = 60 ] && a=1; set -- "$@" "$a"; done\n'
+                        f'exec "{shutil.which("curl")}" "$@"\n', encoding="ascii")
+        curl.chmod(0o755)
+        self.b.CURL = str(curl)
+        dest = self.b.CACHE / "a.bin"
+        self.b.get_download(self.pin("a.bin", data, srv.base + "/a.bin"), dest)
+        self.assertEqual(dest.read_bytes(), data)
+        self.assertEqual(srv.requests, [("/a.bin", None), ("/a.bin", "bytes=200000-")])
+        self.assertNotIn("'--retry'", WINDOWS_BUILD.read_text(encoding="ascii"))
 
     def test_second_mirror_is_tried_after_a_404(self):
         data = b"mirror data"
@@ -549,6 +584,61 @@ class ModelTests(BuildCase):
         self.assertFalse((self.models / "bad.gguf").exists())
         self.assertTrue((old / "bad.gguf").exists())
 
+    def test_model_from_follows_a_symbolic_link(self):
+        data = b"weights" * 100
+        store, old = self.tmp / "store", self.tmp / "old-models"
+        store.mkdir()
+        old.mkdir()
+        (store / "m.bin").write_bytes(data)
+        (old / "m.gguf").symlink_to("../store/m.bin")
+        self.b._MODEL_FROM_DIR = old
+        dest = self.models / "m.gguf"
+        for options in ([], ["--move-model"]):
+            with self.subTest(options=options):
+                self.b.OPTIONS = self.b.parse_args(["--no-staging", *options])
+                self.b.install_model_file(self.pin("m.gguf", data), self.models, [old])
+                self.assertFalse(dest.is_symlink())
+                self.assertEqual(dest.read_bytes(), data)
+                self.assertEqual((old / "m.gguf").read_bytes(), data)
+                dest.unlink()
+
+    def test_model_from_takes_the_place_of_an_unfinished_download(self):
+        data = b"weights" * 100
+        old = self.tmp / "old-models"
+        old.mkdir()
+        (old / "m.gguf").write_bytes(data)
+        part = self.models / "m.gguf.part"
+        part.write_bytes(data[:300])
+        self.b._MODEL_FROM_DIR = old
+        with mock.patch.object(self.b, "same_volume", return_value=False):
+            self.b.install_model_file(self.pin("m.gguf", data), self.models, [old])
+        self.assertEqual((self.models / "m.gguf").read_bytes(), data)
+        self.assertFalse(part.exists(), "nothing would ever continue or delete it")
+
+    def test_a_copied_model_needs_its_whole_size_free(self):
+        # The .part file of an earlier download only saves room when that download goes on.
+        for name in ("profiles.json", "pins-linux.conf", "requirements-linux.lock"):
+            shutil.copy(REPO / "tools" / name, self.root / "tools" / name)
+        profile = json.loads((REPO / "tools" / "profiles.json").read_text(encoding="utf-8"))["profiles"]["fast"]
+        old = self.tmp / "old-models"
+        old.mkdir()
+        for f in (profile["model"], profile["mmproj"]):
+            with open(old / f["name"], "wb") as fh:
+                fh.truncate(f["size"])  # sparse: it takes no room
+
+        def to_add(*args):
+            self.lines.clear()
+            self.b.OPTIONS = self.b.parse_args(["--dry-run", "--arch", "x64", *args])
+            with mock.patch.object(self.b, "same_volume", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.b.invoke_build(), 0)
+            return re.search(r"about (\S+ \S+) to add on the target drive", self.output()).group(1)
+
+        download, copy = to_add(), to_add("--model-from", str(old))
+        with open(self.models / (profile["model"]["name"] + ".part"), "wb") as fh:
+            fh.truncate(10_000_000_000)
+        self.assertNotEqual(to_add(), download)
+        self.assertEqual(to_add("--model-from", str(old)), copy)
+
     def test_stale_model_files(self):
         for n in ("a.gguf", "a.gguf.part", "old.gguf", "old.gguf.part", "notes.txt"):
             (self.models / n).write_bytes(b"x")
@@ -700,6 +790,25 @@ class DryRunTests(unittest.TestCase):
         b = load_build()
         have = {k.replace("_", "-") for k in vars(b.parse_args([]))}
         self.assertEqual(have, want)
+
+
+@NOT_WINDOWS
+class PlanTests(BuildCase):
+    def test_a_new_python_brings_its_packages_along(self):
+        # They are installed inside the Python folder, which is replaced as a whole.
+        for name in ("profiles.json", "pins-linux.conf", "requirements-linux.lock"):
+            shutil.copy(REPO / "tools" / name, self.root / "tools" / name)
+        lock = [x.strip() for x in LOCK.read_text(encoding="ascii").splitlines() if x.strip() and not x.startswith("#")]
+        site = self.b.site_packages()
+        site.mkdir(parents=True)
+        self.b.write_stamp(site, "packages linux-x64\n" + "\n".join(lock))
+        self.b.write_stamp(self.b.LINUX / "python", "python 3.14.0 linux-x64")
+        self.b.OPTIONS = self.b.parse_args(["--dry-run", "--skip-model", "--arch", "x64"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.b.invoke_build(), 0)
+        self.assertIn("install_only_stripped.tar.gz", out.getvalue())
+        self.assertIn("pip-26.3-py3-none-any.whl", out.getvalue())
 
 
 @NOT_WINDOWS

@@ -126,8 +126,8 @@ def step_note(n, assistant, results):
         what = describe_call(name, _call_args(call))
         result = str(results.get(call.get("id")) or "")
         if name in TERMINAL_TOOL_NAMES and result and not result.startswith(("Skipped", "Error")):
-            # The first line of a terminal result is written by the agent and says which command ran
-            # and how it ended; the call itself only holds a step number.
+            # The first line of a terminal result is written by the agent and says which commands ran
+            # and how they ended; describe_call only gives a plan's goal and its number of commands.
             what = f"{name}: {result.splitlines()[0]}"
         if result.startswith(("Skipped", "Not run")):
             what += " (not run)"
