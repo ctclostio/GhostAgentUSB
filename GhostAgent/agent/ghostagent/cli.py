@@ -448,7 +448,8 @@ def run_tasks(opts, settings, server, browser, tasks):
                 if last.get("terminal_blocked"):
                     # The task ended because these commands were outside the terminal rules (outcome "blocked").
                     row["terminal_blocked"] = last["terminal_blocked"]
-                with open(results, "a", encoding="utf-8") as f:
+                # (replace: an answer can hold half of an emoji, which must not end the run)
+                with open(results, "a", encoding="utf-8", errors="replace") as f:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 totals["answer"] += outcome == "answer"
                 totals["steps"] += last["steps"]
