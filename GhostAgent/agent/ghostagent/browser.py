@@ -2081,6 +2081,8 @@ class Browser:
         # A line break in the text is typed as Enter, so it submits the form just like enter (press_enter).
         if args.get("enter") or re.search(r"[\r\n]", text):
             self._confirm_risky(page, px, py, "submit")
+        # The click that gives the field the focus is a real one: on a button it presses the button.
+        self._confirm_risky(page, px, py, "click")
         self._gesture()
         page.mouse.click(px, py, delay=50)
         self._gesture()

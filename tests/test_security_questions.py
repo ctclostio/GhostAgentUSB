@@ -6,7 +6,7 @@ import signal
 import unittest
 import unittest.mock as mock
 
-from agent_support import AGENT, StubBrowser, call, make_agent, patch_agent, quiet, reset_stop, scratch_paths
+from agent_support import AGENT, StubBrowser, call, make_agent, patch_agent, quiet, reset_stop, scratch_paths, settings
 from security_support import FakeKeyboard, SiteBrowserCase, ctrl_c, use_keyboard
 
 
@@ -282,6 +282,46 @@ class RiskyClickTests(SiteBrowserCase):
         self.act(b, "write", text="anna@example.com", press_enter=True, **self.at(b, "#to"))
         self.assertEqual(len(self.asked), 1)  # no new question
         self.assertEqual(len(self.posts("/submit/message")), 1)
+
+
+    def test_write_aimed_at_a_button_is_a_click_on_it(self):
+        b = self.start("/fixtures/delete-repo.html", task="Summarise this page.", ask=["n\r"])
+        result = self.act(b, "write", element="Name field", text="x", **self.at(b, "#delete"))
+        self.assertEqual(result, AGENT.RISKY_REFUSAL)
+        self.assertIn('Allow click "Delete repository"', self.asked[0])
+        b.page.wait_for_timeout(300)
+        self.assertEqual(self.deleted(), [])
+
+
+class WriteClickTests(unittest.TestCase):
+    """write clicks the point it is given, whatever is there (no browser needed: the page is a stand-in)."""
+
+    def write(self, label, task="Summarise this page."):
+        from ghostagent import pagejs
+        b = AGENT.Browser(settings(), headless=True)  # not started
+        b.task_text = task
+        page = mock.MagicMock(url="https://example.test/repo")
+        answers = {pagejs.SECRET_AT_JS: False, pagejs.LABEL_JS: label, pagejs.FOCUSED_FIELD_JS: {"kind": "other"},
+                   pagejs.FOCUSED_FRAME_JS: mock.MagicMock(**{"as_element.return_value": None})}
+        b._frame_at = lambda page, x, y: (page.main_frame, x, y)
+        with patch_agent("page_js", lambda target, fn, *args, **kwargs: answers[fn]):
+            try:
+                result = b._write(page, {"x": 500, "y": 500, "text": "x"})
+            except AGENT.ToolRefused as e:
+                result = str(e)
+        return result, page.mouse.click.called
+
+    def test_a_delete_button_is_not_pressed_without_a_yes(self):
+        result, clicked = self.write("Delete repository")
+        self.assertTrue(result.startswith(AGENT.RISKY_REFUSAL), result)
+        self.assertFalse(clicked)
+
+    def test_other_points_are_clicked_as_before(self):
+        for label, task in ((None, "Summarise this page."), ("Star", "Summarise this page."),
+                            ("Delete repository", "Delete the test repo.")):
+            result, clicked = self.write(label, task)
+            self.assertIn("no text field had focus", result)
+            self.assertTrue(clicked, label)
 
 
 class PasswordTests(SiteBrowserCase):
