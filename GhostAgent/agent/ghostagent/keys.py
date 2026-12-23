@@ -69,18 +69,37 @@ class BadKeys(ValueError):
     pass
 
 
+# The keys that may be held down in a chord, by the modifier they are: Playwright takes ControlLeft for
+# Control, so the checks below must too.
+MODIFIER_KEYS = {
+    "control": "control", "controlleft": "control", "controlright": "control", "controlormeta": "control",
+    "shift": "shift", "shiftleft": "shift", "shiftright": "shift", "alt": "alt", "altleft": "alt", "altright": "alt",
+    "meta": "meta", "metaleft": "meta", "metaright": "meta", "altgraph": "altgraph"}
+
+
+def _held(parts):
+    """The modifiers held down for the last key of a press, each under its one name."""
+    return {MODIFIER_KEYS.get(p.lower(), p.lower()) for p in parts[:-1]}
+
+
 def parse_keys(keys):
     """The presses in a press_keys_web argument, each in Playwright's spelling, or BadKeys naming the
     first key that does not exist (then nothing may be pressed). Accepted forms:
       - a JSON list, read as one chord: '["ctrl", "a"]' is Control+a;
       - presses separated by spaces, where spaces around a plus belong to the chord: 'ctrl + c' is
         one press, 'Tab Tab Enter' three;
-      - 'Page Down' and 'Page Up' as two words."""
+      - 'Page Down' and 'Page Up' as two words.
+    Only modifiers can be held. Playwright presses every key of a chord on the way to the last one, so
+    'Enter+Escape' would press Enter, 'Control+v+a' paste and 'a+b' type, past the checks below, which
+    look at the last key."""
     presses = [parts for parts in (_key_parts(chord) for chord in _chords(keys)) if parts]
     for parts in presses:
         for part in parts:
             if len(part) > 1 and part.lower() not in KNOWN_KEYS:
                 raise BadKeys(f'Unknown key "{part}"; nothing was pressed. ' + KEY_NAMES_HELP)
+        for part in parts[:-1]:
+            if part.lower() not in MODIFIER_KEYS:
+                raise BadKeys(f'"{part}" cannot be held down for another key; nothing was pressed. ' + KEY_NAMES_HELP)
     if not presses:
         raise BadKeys("No keys were given. " + KEY_NAMES_HELP)
     return ["+".join(parts) for parts in presses]
@@ -126,15 +145,13 @@ def _key_char(key):
 
 def is_paste(combo):
     """True for the chords that paste the clipboard: Control+V, Control+Shift+V, Meta+V, Shift+Insert
-    (in any case and any order of the modifiers, also as Control+KeyV or ControlOrMeta+V). A page could
-    otherwise have the agent paste whatever the user last copied, a password or a code, into a form
-    of its own."""
+    (in any case and any order of the modifiers, also as Control+KeyV, ControlLeft+V or
+    ControlOrMeta+V). A page could otherwise have the agent paste whatever the user last copied, a
+    password or a code, into a form of its own."""
     parts = [p.lower() for p in combo.split("+") if p]
     if not parts:
         return False
-    key, mods = _key_char(parts[-1]), set(parts[:-1])
-    if mods & {"controlormeta", "control-or-meta"}:
-        mods.add("control")
+    key, mods = _key_char(parts[-1]), _held(parts)
     return bool((key == "v" and mods & {"control", "meta"}) or (key == "insert" and "shift" in mods))
 
 
@@ -142,16 +159,16 @@ def is_paste(combo):
 NON_TEXT_KEYS = {
     "enter", "numpadenter", "escape", "tab", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown",
     "arrowup", "arrowdown", "arrowleft", "arrowright", "shift", "shiftleft", "shiftright", "control", "controlleft",
-    "controlright", "alt", "altleft", "altright", "meta", "metaleft", "metaright", "controlormeta", "capslock",
-    "numlock", "scrolllock", "pause", "printscreen", "contextmenu", "clear",
+    "controlright", "alt", "altleft", "altright", "altgraph", "meta", "metaleft", "metaright", "controlormeta",
+    "capslock", "numlock", "scrolllock", "pause", "printscreen", "contextmenu", "clear",
 }
 
 
 def types_text(combo):
     """True when a press types a character: any key except the ones in NON_TEXT_KEYS and F1-F24,
-    alone or with Shift ('a', 'Shift+A', 'Space', 'KeyA', 'Digit1', 'Equal')."""
+    alone or with Shift or AltGraph ('a', 'Shift+A', 'ShiftLeft+A', 'Space', 'KeyA', 'Digit1', 'Equal')."""
     parts = [p.lower() for p in combo.split("+") if p]
-    if not parts or not set(parts[:-1]) <= {"shift"}:
+    if not parts or not _held(parts) <= {"shift", "altgraph"}:
         return False
     key = parts[-1]
     return key not in NON_TEXT_KEYS and not re.fullmatch(r"f\d{1,2}", key)
@@ -159,6 +176,13 @@ def types_text(combo):
 
 def activates(combo):
     """True for a press that can set off the focused button, link or form: Enter (also with a
-    modifier: Control+Enter sends in many mail and chat sites) or Space."""
+    modifier: Control+Enter sends in many mail and chat sites) or Space (also with one: the browser
+    presses a focused button on Shift+Space too)."""
     parts = [p.lower() for p in combo.split("+") if p]
-    return bool(parts) and (parts[-1] in ("enter", "numpadenter") or (parts[-1] in ("space", " ") and len(parts) == 1))
+    return bool(parts) and parts[-1] in ("enter", "numpadenter", "space", " ")
+
+
+def submits(combo):
+    """True for a press that submits the form around the focused field: Enter. Space only types there."""
+    parts = [p.lower() for p in combo.split("+") if p]
+    return bool(parts) and parts[-1] in ("enter", "numpadenter")

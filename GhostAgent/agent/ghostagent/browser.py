@@ -23,7 +23,7 @@ from .console import c, clean, first_line, info, one_line, warn
 from .guards import (ERROR_SCHEMES, HEADLESS_UNSAFE_DEFAULT_SWITCHES, INTERNAL_SCHEMES, PASSWORD_REFUSAL,
                      RISKY_REFUSAL, ToolRefused, UNSAFE_DEFAULT_SWITCHES, host_is_local, host_listed, normalise_host,
                      playwright_feature_switches, risky_words, untrusted, url_scheme, vet_url)
-from .keys import BadKeys, PASTE_REFUSAL, activates, is_paste, parse_keys, types_text
+from .keys import BadKeys, PASTE_REFUSAL, activates, is_paste, parse_keys, submits, types_text
 from .linuxsys import IS_LINUX, linux_shared_drive
 from .modelclient import StepCancelled, ctrl_c_stops_task
 from .pagehelpers import (BUSY_RESULT, PageBusy, READER_JS_SECONDS, STALL_ALERT, StallDetector, action_signature,
@@ -1941,7 +1941,7 @@ class Browser:
                 else:
                     secret = None
                 if activates(combo):
-                    self._confirm_risky_key(page, submits=not types_text(combo))  # Space types in a field
+                    self._confirm_risky_key(page, submits=submits(combo))  # Space types in a field
                 self._gesture()
                 page.keyboard.press(combo)
             self._gesture()
