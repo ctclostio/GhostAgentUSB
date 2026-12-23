@@ -112,7 +112,9 @@ def stream_chat(base, body, on_event, api_key=None):
     https = u.scheme == "https"
     host, port = u.hostname or "127.0.0.1", u.port or (443 if https else 80)
     path = u.path.rstrip("/") + "/v1/chat/completions"
-    data = json.dumps(body).encode()
+    # Page text can hold half of an emoji (a site that cut a title in the middle of one). Written as
+    # "\ud83d" the server refuses the whole request, on every step from then on: it goes as "?".
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key

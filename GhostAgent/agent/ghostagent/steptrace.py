@@ -111,7 +111,8 @@ def save_replay_step(folder, step, body):
             (folder / name).write_bytes(base64.b64decode(payload))
             part["image_url"]["url"] = name
     path = folder / f"{step}.json"
-    path.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    # (replace: half of an emoji in a page's text is sent to the server as "?" too, see stream_chat)
+    path.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8", errors="replace")
     return path
 
 
@@ -131,7 +132,8 @@ class Trace:
             return
         try:
             paths.LOGS.mkdir(parents=True, exist_ok=True)
-            with open(paths.LOGS / f"steps-{datetime.now():%Y%m%d}.jsonl", "a", encoding="utf-8") as f:
+            with open(paths.LOGS / f"steps-{datetime.now():%Y%m%d}.jsonl", "a", encoding="utf-8",
+                      errors="replace") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except OSError as e:
             self._problem(e)
