@@ -6,6 +6,7 @@ Every test points LOCALAPPDATA at its own temporary folder and copies small fake
 their sums in a temporary SHA256SUMS.txt; the real model and the real %LOCALAPPDATA% are never used."""
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -184,6 +185,44 @@ class CopyFileTests(CopyCase):
         got, notes = self.copy(src)
         self.assertEqual((got, notes), (self.dest / src.name, []))
         self.assertEqual(got.read_bytes(), src.read_bytes())
+
+    def test_a_copy_that_cannot_be_written_loads_from_the_drive(self):
+        src = self.model()
+        self.dest.mkdir(parents=True)
+        part = self.dest / (src.name + ".part")
+        real_open = open
+
+        def failing_open(error, written=b""):
+            def opener(path, mode="r", *a, **kw):
+                if Path(path) == part and mode == "ab":
+                    part.write_bytes(written)
+                    raise error
+                return real_open(path, mode, *a, **kw)
+            return opener
+
+        for error, kept in ((PermissionError(errno.EACCES, "Permission denied"), True),
+                            (OSError(errno.ENOSPC, "No space left on device"), False)):
+            with self.subTest(error=error):
+                progress = AGENT.Progress(src.stat().st_size, "copying")
+                with mock.patch("builtins.open", failing_open(error, b"x" * 1000)):
+                    got, notes = self.copy(src, progress=progress)
+                self.assertEqual(got, src)
+                self.assertEqual(len(notes), 1)
+                self.assertIn(error.strerror, notes[0])
+                self.assertIn("loads from the USB drive", notes[0])
+                self.assertEqual(progress.done, src.stat().st_size)
+                self.assertEqual(part.exists(), kept)  # on a full disk a part only takes space
+                part.unlink(missing_ok=True)
+
+    def test_a_copy_folder_that_cannot_be_made_loads_from_the_drive(self):
+        files = [self.model(), self.model("Holo4-35B-A3B-mmproj-f16.gguf", 50_000, 2)]
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(b"a file where the folder should be")
+        notes = []
+        s = settings(model=str(files[0]), mmproj=str(files[1]), copy_model_to_pc=True)
+        self.assertEqual(AGENT.model_files(s, notes=notes), files)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("loads from the USB drive", notes[0])
 
     def test_the_builds_record_is_understood(self):
         src = self.model()
