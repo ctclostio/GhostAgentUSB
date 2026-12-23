@@ -584,6 +584,24 @@ class ModelTests(BuildCase):
         self.assertFalse((self.models / "bad.gguf").exists())
         self.assertTrue((old / "bad.gguf").exists())
 
+    def test_model_from_follows_a_symbolic_link(self):
+        data = b"weights" * 100
+        store, old = self.tmp / "store", self.tmp / "old-models"
+        store.mkdir()
+        old.mkdir()
+        (store / "m.bin").write_bytes(data)
+        (old / "m.gguf").symlink_to("../store/m.bin")
+        self.b._MODEL_FROM_DIR = old
+        dest = self.models / "m.gguf"
+        for options in ([], ["--move-model"]):
+            with self.subTest(options=options):
+                self.b.OPTIONS = self.b.parse_args(["--no-staging", *options])
+                self.b.install_model_file(self.pin("m.gguf", data), self.models, [old])
+                self.assertFalse(dest.is_symlink())
+                self.assertEqual(dest.read_bytes(), data)
+                self.assertEqual((old / "m.gguf").read_bytes(), data)
+                dest.unlink()
+
     def test_model_from_takes_the_place_of_an_unfinished_download(self):
         data = b"weights" * 100
         old = self.tmp / "old-models"

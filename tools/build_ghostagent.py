@@ -793,11 +793,13 @@ def copy_model_from(src, dest, pin, explicit):
     how = "copied"
     if same_volume(src, dest.parent):
         try:
-            if explicit and OPTIONS.move_model:
+            # A symbolic link in that folder is followed: linking or moving it would put the link itself
+            # on the stick. The file it names is only linked, never moved from where it lives.
+            if explicit and OPTIONS.move_model and not src.is_symlink():
                 os.rename(src, dest)
                 how = "moved"
             else:
-                os.link(src, dest)
+                os.link(os.path.realpath(src), dest)
                 how = "linked"
         except OSError as e:
             note(f"could not link {name} ({e.strerror or e}); copying it instead")
