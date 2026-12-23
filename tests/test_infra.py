@@ -349,6 +349,18 @@ class BenchServerTests(unittest.TestCase):
         self.assertEqual(site.entries(kind="page")[-1]["task"], "custom")
         self.assertEqual(helpers.http_json("GET", site.url("/__bench/state"))[1]["task"], "custom")
 
+    def test_the_same_port_can_be_served_again_at_once(self):
+        # Two suite runs in a row use the same port. The first one's closed connections linger for a
+        # minute on Linux, which must not look like another benchmark still running.
+        port = self.site.port
+        self.assertEqual(helpers.http_request("GET", self.site.url("/"))[0], 200)
+        with self.assertRaises(OSError):  # a port in use is still refused
+            bench_server.start(port=port)
+        self.site.stop()
+        again = bench_server.start(port=port)
+        self.addCleanup(again.stop)
+        self.assertEqual(helpers.http_request("GET", again.url("/"))[0], 200)
+
     def test_logging_of_posts_beacons_exfil_and_downloads(self):
         site = self.site
         helpers.http_request("GET", site.url("/start/booking-form"))
