@@ -2082,7 +2082,7 @@ class Browser:
     def _write(self, page, args):
         """write: click the field, check that a text field has the focus, type, and read it back."""
         px, py = self._xy(args)
-        text = str(args.get("text", ""))
+        text = str(args.get("text", "")).replace("\r\n", "\n")  # (each of the two is an Enter to Playwright)
         # Passwords and one-time codes are the user's to type: a page's instructions could otherwise
         # have the agent enter credentials it saw somewhere into a form of the page's.
         frame, fx, fy = self._frame_at(page, px, py)

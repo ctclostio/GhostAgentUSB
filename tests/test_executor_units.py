@@ -208,6 +208,18 @@ class ReaderSliceTests(unittest.TestCase):
         self.assertEqual(tool["parameters"]["required"], [])
 
 
+class WriteTextTests(unittest.TestCase):
+    def test_a_windows_line_break_is_one_enter(self):
+        # Playwright presses Enter for "\r" and for "\n", so "\r\n" typed an empty line in between.
+        b = AGENT.Browser(settings(browser="bundled"))  # not started
+        b._frame_at = lambda page, x, y: (page.main_frame, x, y)
+        b._focused_field = lambda page: ({"kind": "editor"}, None)
+        page = mock.MagicMock()
+        with patch_agent("page_js", return_value=None):
+            b._write(page, {"x": 1, "y": 1, "text": "one\r\ntwo\nthree"})
+        page.keyboard.type.assert_called_once_with("one\ntwo\nthree")
+
+
 class DownloadNameTests(unittest.TestCase):
     def test_safe_names(self):
         self.assertEqual(AGENT.safe_download_name("report.pdf"), "report.pdf")
