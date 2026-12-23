@@ -793,6 +793,25 @@ class DryRunTests(unittest.TestCase):
 
 
 @NOT_WINDOWS
+class PlanTests(BuildCase):
+    def test_a_new_python_brings_its_packages_along(self):
+        # They are installed inside the Python folder, which is replaced as a whole.
+        for name in ("profiles.json", "pins-linux.conf", "requirements-linux.lock"):
+            shutil.copy(REPO / "tools" / name, self.root / "tools" / name)
+        lock = [x.strip() for x in LOCK.read_text(encoding="ascii").splitlines() if x.strip() and not x.startswith("#")]
+        site = self.b.site_packages()
+        site.mkdir(parents=True)
+        self.b.write_stamp(site, "packages linux-x64\n" + "\n".join(lock))
+        self.b.write_stamp(self.b.LINUX / "python", "python 3.14.0 linux-x64")
+        self.b.OPTIONS = self.b.parse_args(["--dry-run", "--skip-model", "--arch", "x64"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.b.invoke_build(), 0)
+        self.assertIn("install_only_stripped.tar.gz", out.getvalue())
+        self.assertIn("pip-26.3-py3-none-any.whl", out.getvalue())
+
+
+@NOT_WINDOWS
 class UpdateTests(BuildCase):
     def make_source(self):
         src = self.tmp / "new" / "GhostAgentUSB-main"

@@ -1564,11 +1564,13 @@ def invoke_build():
         for i in items:
             need_cache += cache_need(i)
             to_fetch.append((i, f"linux/bin/{name}"))
-    if not test_stamp(py, stamps["python"]):
+    new_python = not test_stamp(py, stamps["python"])
+    if new_python:
         need_target += 80e6
         need_cache += cache_need(py_pin)
         to_fetch.append((py_pin, "linux/python"))
-    if not test_stamp(site, stamps["packages"]):
+    # The packages live inside the Python folder, so a new Python means installing them again.
+    if new_python or not test_stamp(site, stamps["packages"]):
         need_target += 180e6
         need_cache += 50e6
         to_fetch.append((pip_pin, "pip (runs from the cache, not installed)"))

@@ -1172,10 +1172,12 @@ function Invoke-Build {
         $needTarget += [int64]$LlamaInstallMB[$name] * 1000000
         foreach ($i in (Get-LlamaItems $name)) { $needCache += Add-CacheNeed $i; $toFetch += @{ Item = $i; Dest = "bin\$name" } }
     }
-    if (-not (Test-Stamp $py $stamps.python)) {
+    $newPython = -not (Test-Stamp $py $stamps.python)
+    if ($newPython) {
         $needTarget += 30e6; $needCache += Add-CacheNeed $pyPin; $toFetch += @{ Item = $pyPin; Dest = 'python' }
     }
-    if (-not (Test-Stamp $site $stamps.packages)) {
+    # The packages live inside the Python folder, so a new Python means installing them again.
+    if ($newPython -or -not (Test-Stamp $site $stamps.packages)) {
         $needTarget += 130e6; $needCache += 50e6; $toFetch += @{ Item = $pipPin; Dest = 'pip (runs from the cache, not installed)' }
     }
     if (-not $SkipChromium -and -not (Test-Stamp $browserDir $stamps.chromium)) {
