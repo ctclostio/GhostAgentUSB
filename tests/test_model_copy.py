@@ -275,6 +275,13 @@ class DecideTests(CopyCase):
         self.assertIs(AGENT.read_pc_settings()["copy_model_to_pc"], False)
         self.assertEqual(self.decide(("", "answered")), (False, []))
 
+    def test_the_saved_answer_does_not_copy_within_one_disk(self):
+        """A yes given for the USB stick must not copy the model of a GhostAgent folder on the PC itself."""
+        AGENT.write_pc_settings(copy_model_to_pc=True)
+        with patch_agent("same_drive", return_value=True), patch_agent("ask_console", side_effect=AssertionError):
+            self.assertFalse(AGENT.decide_model_copy(self.s))
+            self.assertTrue(AGENT.decide_model_copy(dict(self.s, copy_model_to_pc=True)))  # the setting still decides
+
     def test_no_answer_is_not_remembered(self):
         got, asked = self.decide()
         self.assertEqual((got, len(asked)), (False, 1))

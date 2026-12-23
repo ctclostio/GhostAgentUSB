@@ -367,14 +367,15 @@ def decide_model_copy(settings, interactive=True):
     if isinstance(value, bool):
         return value
     pc = read_pc_settings()
-    if isinstance(pc.get("copy_model_to_pc"), bool):
-        return pc["copy_model_to_pc"]
     files = [model_path(settings, "model"), model_path(settings, "mmproj")]
+    dest = model_cache_dir()
+    if isinstance(pc.get("copy_model_to_pc"), bool):
+        # (A yes was about a slower drive: a model already on this PC's disk gains nothing from a copy.)
+        return pc["copy_model_to_pc"] and not same_drive(files[0], dest)
     try:
         total = sum(f.stat().st_size for f in files)
     except OSError:
         return False
-    dest = model_cache_dir()
     if same_drive(files[0], dest):
         return False  # already on this PC's disk
     if all(_size_of(dest / f.name) == _size_of(f) for f in files):
