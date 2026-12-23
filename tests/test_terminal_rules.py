@@ -32,6 +32,10 @@ class PlanScreenTests(unittest.TestCase):
             self.assertIsNotNone(text, repr(hidden))
             self.assertIn("Step 2", text)
             self.assertIn("does not show", text)
+        # Blank although Unicode calls them a letter, a mark or a symbol: "rm notes" could name another file.
+        for hidden in ("\u3164", "\u115f", "\uffa0", "\u2800", "\ufe0f", "\u034f", "\U000e0101"):
+            self.assertIn("does not show", AGENT.terminal_plan_problem(["rm notes" + hidden]) or "", ascii(hidden))
+        self.assertIsNone(AGENT.terminal_plan_problem(["echo caf\u00e9 cafe\u0301 \u65e5\u672c \ud55c\uad6d \u2714"]))
         self.assertEqual(AGENT.terminal_hidden_character("ab​c")[0], 2)
         self.assertIsNone(AGENT.terminal_hidden_character("a\tb\nc ~"))
 

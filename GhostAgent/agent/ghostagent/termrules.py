@@ -17,6 +17,12 @@ TERMINAL_MAX_COMMANDS = 20
 TERMINAL_MAX_COMMAND_CHARS = 2000
 
 
+# Characters that Unicode files under letters, marks and symbols although nothing shows: the combining
+# joiner, the Hangul and Khmer fillers, the variation selectors and the blank braille pattern.
+_TERMINAL_BLANK_RE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+                                "\U000e0100-\U000e01ef]")
+
+
 def terminal_hidden_character(text):
     """The first character of `text` that would not show on the approval screen, as (position, name),
     or None: control characters other than newline and tab, characters that take no room or change the
@@ -25,7 +31,7 @@ def terminal_hidden_character(text):
         if ch in "\n\t" or " " <= ch <= "~":
             continue
         kind = unicodedata.category(ch)
-        if kind[0] == "C" or kind in ("Zs", "Zl", "Zp"):
+        if kind[0] == "C" or kind in ("Zs", "Zl", "Zp") or _TERMINAL_BLANK_RE.match(ch):
             return i, unicodedata.name(ch, f"U+{ord(ch):04X}")
     return None
 
