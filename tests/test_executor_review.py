@@ -206,6 +206,17 @@ class ReaderReviewTests(SiteBrowserCase):
         }""")
         self.assertIn("CONTENTS-WRAPPED", self.act(b, "reader_mode"))
 
+    def test_hidden_table_cells_are_left_out(self):
+        b = self.start("/fixtures/long.html")
+        b.page.evaluate("""() => {
+            document.body.innerHTML = '<table><tr><th>Name<th hidden>Id<th>Price'
+                + '<tr><td>Lamp<td style="display:none">SECRET-ID<td>12</table>';
+        }""")
+        result = self.act(b, "reader_mode")
+        self.assertIn("| Name | Price |", result)
+        self.assertIn("| Lamp | 12 |", result)
+        self.assertNotIn("SECRET-ID", result)
+
 
 class SmallReviewTests(unittest.TestCase):
     def test_keys_sent_as_a_list(self):

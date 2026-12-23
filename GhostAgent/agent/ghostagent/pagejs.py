@@ -82,7 +82,7 @@ READER_JS = r"""() => {
       const rows = [];
       for (const tr of el.rows) {
         if (hidden(tr)) continue;
-        const cells = Array.from(tr.cells).map(c => one(kids(c)).replace(/\|/g, '\\|'));
+        const cells = Array.from(tr.cells).filter(c => !hidden(c)).map(c => one(kids(c)).replace(/\|/g, '\\|'));
         if (!cells.some(Boolean)) continue;
         rows.push('| ' + cells.join(' | ') + ' |');
         if (rows.length === 1) rows.push('|' + cells.map(() => ' --- |').join(''));
