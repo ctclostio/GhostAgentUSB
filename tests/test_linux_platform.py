@@ -601,11 +601,14 @@ class ReaperTests(unittest.TestCase):
 
 @unittest.skipUnless(LINUX, "Linux only")
 class SleepTests(unittest.TestCase):
-    def fake_tool(self):
-        """A systemd-inhibit that notes how it was called and when it ended, and runs the command."""
+    def fake_tool(self, options="--what --who --why --mode --no-ask-password"):
+        """A systemd-inhibit that notes how it was called and when it ended, and runs the command. Like
+        the real one it lists its options with --help and refuses any other."""
         folder = helpers.temp_dir(self)
         tool = write(folder / "bin" / "systemd-inhibit",
-                     f"#!/bin/sh\necho \"$@\" > '{folder}/called'\nwhile [ \"${{1#--}}\" != \"$1\" ]; do shift; done\n"
+                     f"#!/bin/sh\n[ \"$1\" = --help ] && {{ echo '{options}'; exit 0; }}\necho \"$@\" > '{folder}/called'\n"
+                     f"while [ \"${{1#--}}\" != \"$1\" ]; do\n  case ' {options} ' in *\" ${{1%%=*}} \"*) shift;; "
+                     f"*) echo refused > '{folder}/ended'; exit 1;; esac\ndone\n"
                      f"\"$@\"\necho ended > '{folder}/ended'\n")
         tool.chmod(0o755)
         return folder
@@ -623,6 +626,18 @@ class SleepTests(unittest.TestCase):
             self.assertTrue((folder / "ended").is_file())  # ended with the block, before it returned
             with self.assertRaises(KeyError), winproc.keep_pc_awake():
                 raise KeyError("x")
+
+    def test_no_question_for_a_password_where_that_can_be_said(self):
+        # systemd 255 and older end with "unrecognized option '--no-ask-password'": sleep was not held off.
+        for options, said in (("--what --who --why --mode --no-ask-password", True), ("--what --who --why --mode", False)):
+            folder = self.fake_tool(options)
+            with mock.patch.dict(os.environ, {"PATH": f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}"}):
+                with linuxsys.linux_inhibit_sleep():
+                    self.assertTrue(helpers.wait_until(lambda: (folder / "called").is_file(), timeout=10))
+                    time.sleep(0.2)
+                    self.assertFalse((folder / "ended").exists(), options)
+                    self.assertEqual("--no-ask-password" in (folder / "called").read_text(), said)
+                self.assertEqual((folder / "ended").read_text(), "ended\n")
 
     def test_it_ends_when_the_agent_is_killed(self):
         folder = self.fake_tool()

@@ -221,6 +221,17 @@ def linux_reaper_add(pid):
 # Sleep
 # --------------------------------------------------------------------------------------------
 
+def _linux_inhibit_quietly(tool):
+    """["--no-ask-password"] when this systemd-inhibit knows it, else []. Older versions (255, on Ubuntu
+    24.04, for one) end with an error over an option they do not know, and they never ask anyway."""
+    try:
+        run = subprocess.run([tool, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=5, start_new_session=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return ["--no-ask-password"] if b"--no-ask-password" in run.stdout else []
+
+
 @contextlib.contextmanager
 def linux_inhibit_sleep():
     """Keep the PC from going to sleep for the length of the block (systemd-inhibit); nothing where
@@ -232,7 +243,7 @@ def linux_inhibit_sleep():
         try:
             proc = subprocess.Popen(
                 [tool, "--what=sleep:idle", "--who=GhostAgent", "--why=A task is running", "--mode=block",
-                 "--no-ask-password", "cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                 *_linux_inhibit_quietly(tool), "cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
         except (OSError, ValueError):
             proc = None
