@@ -212,6 +212,7 @@ class Browser:
         self._choosers = set()        # tabs whose file pickers are being caught
         # Downloads in the agent's own browser that are still running: Download -> (name, file in progress).
         self._downloads = {}
+        self._saving = set()           # where finished downloads are being saved right now
         self._download_session = None  # chrome / user_edge: the CDP session that reports downloads
         self._cdp_downloads = {}       # chrome / user_edge: download id -> file name
         # chrome / user_edge: a download whose start is still being looked at -> how it ended meanwhile
@@ -1113,14 +1114,19 @@ class Browser:
         if size > limit:
             self._too_big(download, name)
             return
+        target = None
         try:
             folder = download_folder()
             folder.mkdir(parents=True, exist_ok=True)
-            target = unique_path(folder, name)
+            # While this one is being saved, another download's handler can run and look for a free name.
+            target = unique_path(folder, name, self._saving)
+            self._saving.add(target)
             download.save_as(str(target))
         except Exception as e:
             self.events.append(f"The download of {name} could not be saved ({first_line(e)}).")
             return
+        finally:
+            self._saving.discard(target)
         if os.name != "nt":
             # The file was made not runnable; the note of where it came from is an extra that not
             # every drive can hold, and nothing on Linux depends on it.

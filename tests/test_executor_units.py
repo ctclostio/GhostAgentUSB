@@ -7,7 +7,7 @@ import unittest.mock as mock
 from pathlib import Path
 
 import helpers
-from agent_support import AGENT, patch_agent
+from agent_support import AGENT, patch_agent, quiet, scratch_paths, settings
 
 
 class KeyChordTests(unittest.TestCase):
@@ -226,6 +226,34 @@ class DownloadNameTests(unittest.TestCase):
         self.assertEqual(second.name, "a (1).txt")
         second.write_text("2")
         self.assertEqual(AGENT.unique_path(folder, "a.txt").name, "a (2).txt")
+
+    def test_two_downloads_of_one_name_at_the_same_time(self):
+        scratch_paths(self)
+        b = AGENT.Browser(settings(browser="bundled"))
+        done = helpers.temp_dir(self)
+
+        class Download:
+            suggested_filename, url = "report.pdf", "https://example.com/report.pdf"
+
+            def __init__(self, text, meanwhile=None):
+                self.file, self.meanwhile = done / text, meanwhile
+                self.file.write_text(text)
+
+            def path(self):
+                return self.file
+
+            def failure(self):
+                return None
+
+            def save_as(self, target):
+                if self.meanwhile:  # Playwright runs the other handlers while it waits for this
+                    b._on_download(self.meanwhile)
+                Path(target).write_bytes(self.file.read_bytes())
+
+        with quiet():
+            b._on_download(Download("first", meanwhile=Download("second")))
+        saved = {p.name: p.read_text() for p in Path(AGENT.download_folder()).iterdir() if ":" not in p.name}
+        self.assertEqual(saved, {"report.pdf": "first", "report (1).pdf": "second"})
 
     def test_the_folder_is_on_this_pc(self):
         home = helpers.temp_dir(self)

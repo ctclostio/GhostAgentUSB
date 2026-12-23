@@ -256,13 +256,13 @@ def safe_download_name(name):
     return (stem[:150 - len(ext[:20])] + ext[:20]) or "download"
 
 
-def unique_path(folder, name):
+def unique_path(folder, name, taken=()):
     """folder/name, or 'name (1).ext', 'name (2).ext' ... when that is taken: a download never
-    replaces a file that is already there."""
+    replaces a file that is already there, nor one that is about to be (the paths in `taken`)."""
     folder = Path(folder)
     stem, ext = os.path.splitext(name)
     target, n = folder / name, 1
-    while target.exists():
+    while target in taken or target.exists():
         target = folder / f"{stem} ({n}){ext}"
         n += 1
     return target
