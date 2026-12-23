@@ -188,6 +188,12 @@ def _terminal_reading_tags(command):
         if (not re.fullmatch(r"&\s*(?:[0-9]*-?|\$.*)", m.group(1))
                 and m.group(1).lstrip("& ") not in ("/dev/null", "/dev/stderr", "/dev/stdout")):
             tags.add(TERMINAL_TAG_OVERWRITES)
+    # What a program fetches put straight into one that runs it: bash <(curl ...), sh -c "$(curl ...)".
+    for m in re.finditer(r"(?:<\(|\$\(|`)\s*([^\s;|&()<>`]+)", plain):
+        if _terminal_name(m.group(1)) in _TERMINAL_FETCHERS:
+            before = _TERMINAL_BREAK_RE.split(plain[:m.start()])[-1].split()
+            if any(name in _TERMINAL_INTERPRETERS for name in _terminal_command_words(before)):
+                tags.add(TERMINAL_TAG_REMOTE_CODE)
     fetched = False
     for words in terminal_loose_segments(command):
         names = _terminal_command_words(words)
