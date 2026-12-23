@@ -681,6 +681,8 @@ class LlamaServer:
                     print("    " + clean(line))
                 if IS_LINUX:
                     self._say_missing_library(code)
+                # The next start gets a log of its own, so stop() would no longer find this one.
+                hide_home_in_file(self.log_path)
                 if dll_not_found(code):
                     exe = Path(self.choice[1]) if self.choice else BIN / "cpu" / LLAMA_SERVER_EXE
                     missing = vc_runtime_missing(exe.parent)
