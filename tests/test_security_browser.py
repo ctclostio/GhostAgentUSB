@@ -12,7 +12,7 @@ import unittest.mock as mock
 from pathlib import Path
 
 import helpers
-from agent_support import AGENT, quiet, scratch_paths, settings, stand_in_desktop
+from agent_support import AGENT, patch_agent, quiet, scratch_paths, settings, stand_in_desktop
 from security_support import SiteBrowserCase
 
 
@@ -171,6 +171,19 @@ class WindowedLaunchTests(unittest.TestCase):
         self.assertEqual(calls[1]["user_data_dir"], str(AGENT.PROFILE) + "-edge")
         self.assertIn("trying Microsoft Edge instead", out)
         self.assertIn("allow_unsandboxed_browser", out)
+
+    def test_edge_takes_over_after_a_lost_connection_too(self):
+        # The user's Chrome was attached and went away, and they chose the browser on this drive
+        # (Windows' way to start it; the Linux one never looks at the old context).
+        b = AGENT.Browser(settings(browser="chrome"))
+        self.addCleanup(b.close)
+        b.pw = FakePlaywright("Browser closed: sandbox initialisation failed")
+        b.ctx = lost = FakeContext()
+        with patch_agent("IS_LINUX", False), quiet(), \
+                mock.patch.object(b, "_attach_chrome", side_effect=AGENT.UseBundled()):
+            b._attach_or_bundled("https://example.com/")
+        self.assertEqual([c.get("channel") for c in b.pw.calls], [None, "msedge"])
+        self.assertIsNot(b.ctx, lost)
 
     def test_without_the_sandbox_only_when_allowed(self):
         b, calls, out = self.launch("sandbox initialisation failed", allow_unsandboxed_browser=True)

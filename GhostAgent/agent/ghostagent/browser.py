@@ -323,6 +323,7 @@ class Browser:
         except UseBundled:
             info("using the browser on this drive for this session")
             self.mode, self.target, self.browser, self.own, self.cdp = "bundled", None, None, [], {}
+            self.ctx = None  # after a reconnect: the lost browser's, which _launch_own would take for a started one
             self._launch_own(url)
 
     def ensure_connected(self):
