@@ -249,6 +249,13 @@ class RunCommandTests(TerminalCase):
         result, text = self.run_one("echo /no/such/folder >&3; trap - EXIT", cwd=self.dir)
         self.assertIsNone(result["cwd"])
 
+    def test_a_writer_ends_with_its_reader(self):
+        # Python ignores SIGPIPE; a shell started with it ignored would go on writing without end.
+        result, text = self.run_one("while true; do echo x; done | head -1", timeout=10)
+        self.assertEqual((result["state"], text[:200]), ("exit 0", "x\n"))
+        result, text = self.run_one("grep SigIgn /proc/self/status")
+        self.assertEqual(int(text.split()[1], 16) & (1 << signal.SIGPIPE - 1 | 1 << signal.SIGXFSZ - 1), 0, text)
+
     def test_no_input_and_no_terminal(self):
         result, text = self.run_one("cat; read x; echo \"got:$x:\"; test -t 0 || echo no-tty-in; test -t 1 || echo no-tty-out")
         self.assertEqual(text, "got::\nno-tty-in\nno-tty-out\n")

@@ -237,7 +237,7 @@ TERMINAL_MIN_FREE_BYTES = 1 << 30   # a command is stopped when the disk its out
 # an argument of its own ($2), never part of the shell's own text, so an open quote or a here-document
 # in it cannot swallow anything; the trap writes the folder the shell ends in to the agent.
 _TERMINAL_LAUNCH_CODE = r"""
-import ctypes, os, sys
+import ctypes, os, signal, sys
 shell, command, fd = sys.argv[1], sys.argv[2], int(sys.argv[3])
 def refuse(why):
     try:
@@ -257,6 +257,10 @@ except Exception:
     done = False
 if not done:
     refuse("no_new_privs")
+# Python starts with these two ignored, and what is ignored stays so in the shell and all it runs: the
+# writer of "yes | head -1" would not end with its reader.
+for sig in (signal.SIGPIPE, signal.SIGXFSZ):
+    signal.signal(sig, signal.SIG_DFL)
 script = 'trap "pwd -P >&$1" EXIT; eval "$2"'
 args = [shell, "--noprofile", "--norc"] if os.path.basename(shell) == "bash" else [shell]
 try:
