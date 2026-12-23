@@ -513,6 +513,25 @@ class ServerArgsTests(unittest.TestCase):
             server.start()
         self.assertIn("No port between", str(cm.exception))
 
+    def test_the_port_search_ends_at_the_last_port(self):
+        folder = scratch_paths(self)
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
+        exe.parent.mkdir(parents=True)
+        real, tried = AGENT.port_bindable, []
+
+        def busy_up_to_the_last(port):
+            tried.append(port)
+            return False if port <= 65535 else real(port)
+
+        server = AGENT.LlamaServer(settings(port=65534))
+        with patch_agent("pick_backend", return_value=("cpu", exe, None)), \
+                patch_agent("model_files", return_value=[Path("m.gguf"), Path("p.gguf")]), \
+                patch_agent("port_bindable", busy_up_to_the_last), quiet(), \
+                self.assertRaises(SystemExit) as cm:
+            server.start()
+        self.assertEqual(tried, [65534, 65535])
+        self.assertIn("No port between 65534 and 65535", str(cm.exception))
+
     def test_the_port_search_does_not_wait_on_a_free_port(self):
         """A connect test to a port nobody listens on waits about two seconds on Windows; the search
         uses a short timeout, and still skips a program that listens on every address."""

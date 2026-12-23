@@ -470,7 +470,7 @@ class LlamaServer:
         # all addresses (binding 127.0.0.1 alone still works then). Without a short timeout the connect
         # test would wait about two seconds on every free port.
         first = self.port
-        for _ in range(PORT_TRIES):
+        for _ in range(min(PORT_TRIES, 65536 - first)):
             if port_bindable(self.port) and port_is_free(self.port, timeout=PORT_CONNECT_TIMEOUT):
                 break
             self.port += 1
