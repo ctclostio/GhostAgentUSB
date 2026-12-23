@@ -116,21 +116,37 @@ READER_CHUNK = 8000      # characters reader_mode returns per call unless asked 
 READER_MAX_CHUNK = 16000
 
 # The state of a page that an action can change, for "The page did not change." and the stall
-# check: the address, the scroll position and page height, the text (including same-origin frames),
-# the focused element and the form fields (password fields only by their length).
+# check: the address, the scroll position and page height, the text, the focused element and the form
+# fields (password fields only by their length). Text and fields include same-origin frames and open
+# shadow roots (innerText and querySelectorAll stop at those by themselves).
 SIGNATURE_JS = r"""() => {
   const se = document.scrollingElement || document.documentElement;
   let a = document.activeElement;
   while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-  const textOf = (doc) => (doc && doc.body ? doc.body.innerText || '' : '');
-  let text = textOf(document);
-  for (const f of document.querySelectorAll('iframe, frame')) {
-    if (text.length >= 20000) break;
-    try { text += '\n' + textOf(f.contentDocument); } catch (e) { /* another origin */ }
+  const roots = [document];
+  for (let i = 0; i < roots.length && i < 1000; i++) {
+    for (const e of roots[i].querySelectorAll('*')) {
+      if (e.shadowRoot) roots.push(e.shadowRoot);
+      if (e.tagName !== 'IFRAME' && e.tagName !== 'FRAME') continue;
+      try { if (e.contentDocument) roots.push(e.contentDocument); } catch (err) { /* another origin */ }
+    }
+  }
+  const textOf = (root) => {
+    if (root.nodeType === 9) return root.body ? root.body.innerText || '' : '';
+    let s = '';
+    for (const e of root.children) {  // a shadow root has no innerText of its own
+      if (e.tagName !== 'STYLE' && e.tagName !== 'SCRIPT' && getComputedStyle(e).display !== 'none') s += (e.innerText || '') + '\n';
+    }
+    return s;
+  };
+  let text = '';
+  const inputs = [];
+  for (const root of roots) {
+    if (text.length < 20000) text += textOf(root) + '\n';
+    if (inputs.length < 500) inputs.push(...Array.from(root.querySelectorAll('input, select, textarea')).slice(0, 500));
   }
   const fields = [];
-  for (const e of document.querySelectorAll('input, select, textarea')) {
-    if (fields.length >= 500) break;
+  for (const e of inputs.slice(0, 500)) {
     const t = (e.type || '').toLowerCase();
     const ac = (e.getAttribute('autocomplete') || '').toLowerCase();
     if (t === 'checkbox' || t === 'radio') fields.push(e.checked ? '1' : '0');

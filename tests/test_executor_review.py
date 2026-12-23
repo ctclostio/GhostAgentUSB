@@ -148,6 +148,42 @@ class SelectReviewTests(SiteBrowserCase):
         self.assertIn(AGENT.RISKY_REFUSAL, result)
 
 
+class ChangeCheckReviewTests(SiteBrowserCase):
+    """"The page did not change." is only said when it did not, inside shadow roots and frames too."""
+
+    def test_a_button_that_changes_a_shadow_root(self):
+        b = self.start("/fixtures/long.html")
+        b.page.evaluate("""() => {
+            const d = document.createElement('div');
+            d.attachShadow({mode: 'open'}).innerHTML = '<button id=more>More</button><p id=n>0</p>';
+            document.body.prepend(d);
+            const $ = (id) => d.shadowRoot.getElementById(id);
+            $('more').onclick = () => { $('n').textContent = +$('n').textContent + 1; };
+        }""")
+        for _ in range(4):
+            self.assertNotIn("did not change", self.click(b, "#more", "More"))
+        self.assertIsNone(b._alert)
+
+    def test_a_second_field_in_a_frame(self):
+        b = self.start("/fixtures/long.html")
+        b.page.evaluate("""() => {
+            const f = document.createElement('iframe');
+            f.id = 'f';
+            f.srcdoc = '<input id=one name=one><br><input id=two name=two>';
+            document.body.prepend(f);
+        }""")
+        b.page.wait_for_timeout(300)
+        box = b.page.locator("#f").bounding_box()
+        for selector in ("#one", "#two"):
+            inner = b.page.frames[1].locator(selector).bounding_box()  # in the main page's coordinates
+            self.assertGreaterEqual(inner["y"], box["y"])
+            result = self.act(b, "write", element=selector, text="hi",
+                              x=round((inner["x"] + inner["width"] / 2) / b.w * 1000),
+                              y=round((inner["y"] + inner["height"] / 2) / b.h * 1000))
+            self.assertIn('it now reads "hi"', result)
+            self.assertNotIn("did not change", result)
+
+
 class ReaderReviewTests(SiteBrowserCase):
     def test_display_contents_wrappers_are_read(self):
         b = self.start("/fixtures/long.html")
