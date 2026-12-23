@@ -70,14 +70,15 @@ def main(argv=None):
     finally:
         site.stop()
 
-    # The agent's step trace (per-step times) is one file per day in its logs folder.
-    steps = [p for p in logs.glob("steps-*.jsonl") if p.stat().st_mtime >= started]
+    # The agent's step trace (per-step times) is one file per day in its logs folder, so a run that
+    # goes past midnight has its steps in two of them.
+    steps = sorted(p for p in logs.glob("steps-*.jsonl") if p.stat().st_mtime >= started)
     score = [sys.executable, "-I", str(HERE / "score.py"), "--results", str(results), "--bench-log", str(site_log),
              "--json", f"{base}-score.json"]
     if a.suite:
         score += ["--suite", str(suite_file)]
     if steps:
-        score += ["--steps", str(max(steps, key=lambda p: p.stat().st_mtime))]
+        score += ["--steps", *map(str, steps)]
     if not results.exists():
         print("The agent wrote no results; nothing to score.", file=sys.stderr)
         return rc or 1
