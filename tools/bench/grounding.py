@@ -8,8 +8,8 @@
     python -I tools/bench/grounding.py --self-test
 
 (On Windows: GhostAgent\\python\\python.exe -I tools\\bench\\grounding.py ...) The model server is any running
-OpenAI-compatible llama-server: the agent's own (its address and key are in the agent's console
-log), or one started by hand.
+OpenAI-compatible llama-server: the agent's own (with web_ui on, its console shows the
+address and the key; the key is in no log), or one started by hand.
 
 What it does. It serves tools/bench/site/grounding.html (a mail screen whose click targets sit at
 fixed pixels, about half of them touching the border of the page area), takes one screenshot of it in

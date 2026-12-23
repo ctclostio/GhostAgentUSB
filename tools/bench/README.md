@@ -104,7 +104,8 @@ faster than a real run.
 
 `grounding.py` answers one question: does the model click where it means to, also at the edges of
 the screenshot? It is the check DECISIONS.md asks for before a llama.cpp version or a model is
-adopted. It needs a running model server (the agent's own, or any OpenAI-compatible llama-server)
+adopted. It needs a running model server (the agent's own, whose key the console shows only with
+`web_ui` on, or any OpenAI-compatible llama-server)
 and the bundled Chromium:
 
     GhostAgent\python\python.exe -I tools\bench\grounding.py --url http://127.0.0.1:18931 --api-key KEY --label b12359 --repeats 3 --seed 1
