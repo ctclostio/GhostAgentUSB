@@ -24,7 +24,7 @@ WHAT IT IS
   description; DECISIONS.md explains why the model server runs the way it does.
 
 WHAT IT NEEDS
-  - Windows 10 or 11, 64-bit.
+  - Windows 10 or 11, 64-bit. (For Linux, see "On Linux" in README.md.)
   - Free RAM for the model: about 22 GB (fast), 19 GB (accurate) or 40 GB (fast-q8).
     64 GB of RAM in total is recommended. The agent warns you before loading when the
     PC has too little.
@@ -84,6 +84,7 @@ USING IT
     /new        start a new conversation (earlier tasks are kept only as a short summary)
     /copy       copy the last answer to the clipboard
     /forget-pc  remove what GhostAgent keeps on this PC (see PRIVACY)
+    /terminal off  (Linux) take back your yes to terminal commands (see README.md)
     /help       the short help
     /quit       exit (or just close the window). With your own Chrome or Edge, the
                 browser and the agent's window stay open.
