@@ -274,8 +274,11 @@ def coerce_setting(key, value, default):
     if isinstance(default, list):
         if isinstance(value, str):
             # Windows rules: backslashes in paths stay as they are; quotes only group the words.
-            return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t
-                    for t in shlex.split(value, posix=False)]
+            try:
+                words = shlex.split(value, posix=False)
+            except ValueError:  # a quote that is never closed
+                raise BadSetting("a list such as [\"--flag\", \"value\"], or text whose quotes are all closed") from None
+            return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t for t in words]
         if isinstance(value, list) and all(isinstance(v, (str, int, float)) and not isinstance(v, bool)
                                            for v in value):
             return [str(v) for v in value]

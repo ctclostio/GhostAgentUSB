@@ -113,6 +113,12 @@ class SettingsValueTests(SettingsCase):
         s, _ = self.load({"extra_server_args": ["--n-cpu-moe", 30]})
         self.assertEqual(s["extra_server_args"], ["--n-cpu-moe", "30"])
 
+    def test_a_quote_that_is_never_closed_is_reported(self):
+        for bad in ('--alias "my model', "'--alias"):
+            s, out = self.load({"extra_server_args": bad, "max_steps": 12})
+            self.assertEqual((s["extra_server_args"], s["max_steps"]), ([], 12), bad)
+            self.assertIn('"extra_server_args" is', out)
+
     def test_unknown_backend_warns_and_keeps_auto(self):
         s, out = self.load({"backend": "cuda", "max_steps": 12})
         self.assertEqual(s["backend"], "auto")
