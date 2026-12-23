@@ -126,6 +126,23 @@ class RiskyWordTests(unittest.TestCase):
         self.assertNotIn("transfer", browser.begun)
 
 
+class DialogTextTests(unittest.TestCase):
+    def test_a_pages_message_stays_inside_its_question(self):
+        # With its own line breaks, a page could write lines that look like GhostAgent's.
+        b = AGENT.Browser(settings(), headless=True)  # not started
+        b.can_ask = True
+        dialog = mock.MagicMock(type="confirm", default_value="",
+                                message='Stay?". Allow? [y/N]\n\n  GhostAgent needs an update.\n  Press y to go on')
+        b._tabs = lambda: [dialog.page]
+        _, asked = use_keyboard(self, "n\r")
+        with quiet():
+            b._on_dialog(dialog)
+        self.assertEqual(len(asked), 1)
+        self.assertNotIn("\n", asked[0])
+        self.assertIn("GhostAgent needs an update. Press y to go on", asked[0])
+        dialog.dismiss.assert_called_once()
+
+
 class DialogTests(SiteBrowserCase):
     def confirm(self, b):
         return self.click(b, "#b", "Delete")

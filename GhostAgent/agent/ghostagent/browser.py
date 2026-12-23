@@ -1038,7 +1038,7 @@ class Browser:
                 ok, outcome = True, "accepted"
                 answer = dialog.default_value if kind == "prompt" else None
             elif policy == "ask" and self.can_ask:
-                ok, how = ask_yes_no(f'The page asks: "{clean(message)}". Allow?')
+                ok, how = ask_yes_no(f'The page asks: "{one_line(clean(message), 300)}". Allow?')
                 if ok and kind == "prompt":
                     answer, how = ask_console("Text to send (edit it, then press Enter; Esc cancels):",
                                               prefill=dialog.default_value or "", private=True)
