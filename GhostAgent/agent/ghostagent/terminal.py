@@ -237,7 +237,7 @@ TERMINAL_MIN_FREE_BYTES = 1 << 30   # a command is stopped when the disk its out
 # an argument of its own ($2), never part of the shell's own text, so an open quote or a here-document
 # in it cannot swallow anything; the trap writes the folder the shell ends in to the agent.
 _TERMINAL_LAUNCH_CODE = r"""
-import ctypes, os, sys
+import ctypes, os, signal, sys
 shell, command, fd = sys.argv[1], sys.argv[2], int(sys.argv[3])
 def refuse(why):
     try:
@@ -257,6 +257,14 @@ except Exception:
     done = False
 if not done:
     refuse("no_new_privs")
+if fd != 3:
+    os.dup2(fd, 3)  # (a plain sh only knows descriptors of one digit)
+    os.close(fd)
+    fd = 3
+# Python starts with these two ignored, and what is ignored stays so in the shell and all it runs: the
+# writer of "yes | head -1" would not end with its reader.
+for sig in (signal.SIGPIPE, signal.SIGXFSZ):
+    signal.signal(sig, signal.SIG_DFL)
 script = 'trap "pwd -P >&$1" EXIT; eval "$2"'
 args = [shell, "--noprofile", "--norc"] if os.path.basename(shell) == "bash" else [shell]
 try:
@@ -345,10 +353,12 @@ def terminal_run_command(command, cwd, output, timeout=0, label="command"):
     try:
         while True:
             now = time.monotonic()
+            if exited_at is None and proc.poll() is not None:
+                exited_at = now
             if stopped is None:
                 if STOP.is_set():
                     stopped = "stopped by the user"
-                elif deadline is not None and now >= deadline:
+                elif deadline is not None and now >= deadline and exited_at is None:
                     stopped = f"stopped after {timeout:g} s (time limit)"
                 elif now >= disk_check:
                     disk_check = now + 1.0
@@ -360,8 +370,6 @@ def terminal_run_command(command, cwd, output, timeout=0, label="command"):
             elif not killed and now - term_at >= TERMINAL_KILL_GRACE_SECONDS:
                 _terminal_signal(proc.pid, signal.SIGKILL)
                 killed = True
-            if exited_at is None and proc.poll() is not None:
-                exited_at = now
             if exited_at is not None and (pipe is None or now - exited_at >= TERMINAL_DRAIN_SECONDS):
                 background = pipe is not None  # the shell is gone, yet something still holds its output open
                 break
@@ -609,8 +617,8 @@ class Terminal:
         self.outputs = {}
 
     def folder(self):
-        folder = self.cwd or os.path.expanduser("~")
-        return folder if os.path.isdir(folder) else os.getcwd()
+        return next((folder for folder in (self.cwd, os.path.expanduser("~")) if folder and os.path.isdir(folder)),
+                    None) or os.getcwd()
 
     # ---- the two tools ----
 
@@ -851,6 +859,11 @@ class Terminal:
 
         if STOP.is_set():
             return not_run("the user stopped the task.")
+        if k and self.cwd and not os.path.isdir(self.cwd):
+            # An earlier step deleted it: the plan was not allowed to run anywhere else.
+            gone, self.cwd = self.cwd, None
+            return not_run(f"the folder it would start in, {gone}, is gone. The next command starts in the folder "
+                           f"{self.folder()}.")
         try:
             output = self._new_output()
         except OSError as e:
@@ -897,6 +910,8 @@ class Terminal:
         if result.get("background"):
             notes.append("A background process the command started is still running; it is ended when GhostAgent "
                          "closes.")
+        if self.cwd and not os.path.isdir(self.cwd) and (step == len(steps) or not result["ok"]):
+            self.cwd = self.folder()  # the plan ends here and has deleted its folder
         if self.cwd and self.cwd != folder:
             notes.append(f"The next command starts in the folder {self.cwd}.")
         return output, notes, bool(result["ok"])
