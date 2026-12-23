@@ -415,6 +415,22 @@ class RealPlanTests(TerminalCase):
         t.new_conversation()
         self.assertEqual(t.folder(), str(self.dir / "home"))
 
+    def test_a_plan_stops_when_a_step_deletes_the_folder_it_is_in(self):
+        t = self.terminal()
+        home = (self.dir / "home").resolve()
+        work = home / "work"
+        text, ok = self.run_plan(t, "mkdir work; cd work", "rm -rf ../work", "pwd")
+        self.assertFalse(ok)
+        self.assertIn(f"Step 3 was not run: the folder it would start in, {work}, is gone. The next command starts in "
+                      f"the folder {home}.", text)
+        self.assertEqual(len(t.outputs), 2)
+        # A plan that ends that way: the next one starts at home, never in the agent's own folder.
+        text, ok = self.run_plan(t, "mkdir work; cd work", "rm -rf ../work")
+        self.assertTrue(ok, text)
+        self.assertIn(f"The next command starts in the folder {self.dir / 'home'}.", text)
+        text, ok = self.run_plan(t, "pwd")
+        self.assertIn(f"<untrusted_page_text>{home}\n</untrusted_page_text>", text)
+
     def test_a_failed_step_ends_the_plan(self):
         t = self.terminal()
         marker = self.dir / "marker"

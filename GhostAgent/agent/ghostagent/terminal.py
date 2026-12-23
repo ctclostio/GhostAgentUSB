@@ -617,8 +617,8 @@ class Terminal:
         self.outputs = {}
 
     def folder(self):
-        folder = self.cwd or os.path.expanduser("~")
-        return folder if os.path.isdir(folder) else os.getcwd()
+        return next((folder for folder in (self.cwd, os.path.expanduser("~")) if folder and os.path.isdir(folder)),
+                    None) or os.getcwd()
 
     # ---- the two tools ----
 
@@ -859,6 +859,11 @@ class Terminal:
 
         if STOP.is_set():
             return not_run("the user stopped the task.")
+        if k and self.cwd and not os.path.isdir(self.cwd):
+            # An earlier step deleted it: the plan was not allowed to run anywhere else.
+            gone, self.cwd = self.cwd, None
+            return not_run(f"the folder it would start in, {gone}, is gone. The next command starts in the folder "
+                           f"{self.folder()}.")
         try:
             output = self._new_output()
         except OSError as e:
@@ -905,6 +910,8 @@ class Terminal:
         if result.get("background"):
             notes.append("A background process the command started is still running; it is ended when GhostAgent "
                          "closes.")
+        if self.cwd and not os.path.isdir(self.cwd) and (step == len(steps) or not result["ok"]):
+            self.cwd = self.folder()  # the plan ends here and has deleted its folder
         if self.cwd and self.cwd != folder:
             notes.append(f"The next command starts in the folder {self.cwd}.")
         return output, notes, bool(result["ok"])
