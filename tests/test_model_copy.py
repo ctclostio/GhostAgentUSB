@@ -174,6 +174,17 @@ class CopyFileTests(CopyCase):
         self.assertEqual(got.read_bytes(), src.read_bytes())
         self.assertIn("was damaged; it is copied again", notes[0])
 
+    def test_a_part_of_an_unlisted_model_is_not_resumed(self):
+        """A model of the user's own has no sum: a part left by an earlier version of the file could
+        never be told apart, and the copy would be half one model and half the other."""
+        self.dest.mkdir(parents=True)
+        old = self.model("my-model.gguf", seed=1, listed=False).read_bytes()
+        (self.dest / "my-model.gguf.part").write_bytes(old[:100_000])
+        src = self.model("my-model.gguf", seed=2, listed=False)  # replaced on the drive since
+        got, notes = self.copy(src)
+        self.assertEqual((got, notes), (self.dest / src.name, []))
+        self.assertEqual(got.read_bytes(), src.read_bytes())
+
     def test_the_builds_record_is_understood(self):
         src = self.model()
         self.dest.mkdir(parents=True)

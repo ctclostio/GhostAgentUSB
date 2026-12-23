@@ -236,9 +236,10 @@ def _hash_into(path, length, digest, progress, cancel):
 
 def copy_model_file(src, dest_dir, progress=None, notes=None, cancel=None):
     """The path to load `src` from: its copy in dest_dir, made or finished now, or `src` itself when
-    the copy cannot be made. A partial copy (<name>.part) is resumed. Every byte is hashed on the way
-    and checked against the pinned SHA-256; a good copy is recorded in .verified, so later starts
-    compare only its size and time. Problems are added to `notes` as sentences for the user."""
+    the copy cannot be made. A partial copy (<name>.part) is resumed when
+    the file has a pinned SHA-256 to check the whole against. Every byte is hashed on the way and
+    checked against it; a good copy is recorded in .verified, so later starts compare only its size
+    and time. Problems are added to `notes` as sentences for the user."""
     notes = notes if notes is not None else []
     src, dest_dir = Path(src), Path(dest_dir)
     dst = dest_dir / src.name
@@ -275,7 +276,7 @@ def copy_model_file(src, dest_dir, progress=None, notes=None, cancel=None):
     part = dest_dir / (src.name + ".part")
     for attempt in (1, 2):
         have = part.stat().st_size if part.exists() else 0
-        if have > size:
+        if have > size or (have and not want):  # without a sum, a part of another version would go unnoticed
             part.unlink()
             have = 0
         if free_bytes(dest_dir) < size - have + 2 * 2**30:
