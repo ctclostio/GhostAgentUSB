@@ -120,6 +120,15 @@ class SelectReviewTests(SiteBrowserCase):
         self.assertIn('Selected "Blue".', result)
         self.assertEqual(b.page.evaluate("document.getElementById('s').selectedOptions[0].text"), "Blue")
 
+    def test_a_long_list_says_that_it_is_cut(self):
+        b = self.start("/fixtures/long.html")
+        self.add(b, "<select id=s>" + "".join(f"<option>Country {i}" for i in range(200)) + "</select>")
+        point = self.at(b, "#s")
+        self.assertIn("Country 59 | (and 140 more). Use select_option",
+                      self.act(b, "click_web", element="country", **point))
+        self.assertIn("Country 39 | (and 160 more)",
+                      self.act(b, "select_option", element="country", option="Atlantis", **point))
+
     def test_a_dropdown_in_a_shadow_root(self):
         b = self.start("/fixtures/long.html")
         self.add(b, "<select id=s><option>Small<option>Large</select>", shadow=True)
