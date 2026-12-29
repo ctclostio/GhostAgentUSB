@@ -82,7 +82,10 @@ READER_JS = r"""() => {
       const rows = [];
       for (const tr of el.rows) {
         if (hidden(tr)) continue;
-        const cells = Array.from(tr.cells).filter(c => !hidden(c)).map(c => one(kids(c)).replace(/\|/g, '\\|'));
+        // A cell with display: none has no column. One that is only invisible keeps its column, so it is
+        // read as empty: left out, it would move the cells after it under the wrong headings.
+        const cells = Array.from(tr.cells).filter(c => getComputedStyle(c).display !== 'none')
+          .map(c => hidden(c) ? '' : one(kids(c)).replace(/\|/g, '\\|'));
         if (!cells.some(Boolean)) continue;
         rows.push('| ' + cells.join(' | ') + ' |');
         if (rows.length === 1) rows.push('|' + cells.map(() => ' --- |').join(''));

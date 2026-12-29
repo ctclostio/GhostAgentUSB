@@ -236,6 +236,17 @@ class ReaderReviewTests(SiteBrowserCase):
         self.assertIn("| Lamp | 12 |", result)
         self.assertNotIn("SECRET-ID", result)
 
+    def test_an_invisible_table_cell_keeps_its_column(self):
+        b = self.start("/fixtures/long.html")
+        b.page.evaluate("""() => {
+            document.body.innerHTML = '<table><tr><th>Name<th>Old price<th>Price'
+                + '<tr><td>Lamp<td style="visibility:hidden">NOT-SHOWN<td>12</table>';
+        }""")
+        result = self.act(b, "reader_mode")
+        self.assertIn("| Name | Old price | Price |", result)
+        self.assertIn("| Lamp | | 12 |", result)
+        self.assertNotIn("NOT-SHOWN", result)
+
 
 class SmallReviewTests(unittest.TestCase):
     def test_keys_sent_as_a_list(self):
