@@ -51,6 +51,9 @@ def _bypass_proxy_for_localhost():
         if host not in entries:
             entries.append(host)
     os.environ["NO_PROXY"] = ",".join(entries)
+    if os.name != "nt" and os.environ.get("no_proxy"):
+        # Two variables off Windows, and where both are set the lowercase one is the one that is read.
+        os.environ["no_proxy"] = os.environ["NO_PROXY"]
 
 
 def _scrub_playwright_environment():
@@ -209,6 +212,7 @@ class Browser:
         self._choosers = set()        # tabs whose file pickers are being caught
         # Downloads in the agent's own browser that are still running: Download -> (name, file in progress).
         self._downloads = {}
+        self._saving = set()           # where finished downloads are being saved right now
         self._download_session = None  # chrome / user_edge: the CDP session that reports downloads
         self._cdp_downloads = {}       # chrome / user_edge: download id -> file name
         # chrome / user_edge: a download whose start is still being looked at -> how it ended meanwhile
@@ -320,6 +324,7 @@ class Browser:
         except UseBundled:
             info("using the browser on this drive for this session")
             self.mode, self.target, self.browser, self.own, self.cdp = "bundled", None, None, [], {}
+            self.ctx = None  # after a reconnect: the lost browser's, which _launch_own would take for a started one
             self._launch_own(url)
 
     def ensure_connected(self):
@@ -1109,14 +1114,19 @@ class Browser:
         if size > limit:
             self._too_big(download, name)
             return
+        target = None
         try:
             folder = download_folder()
             folder.mkdir(parents=True, exist_ok=True)
-            target = unique_path(folder, name)
+            # While this one is being saved, another download's handler can run and look for a free name.
+            target = unique_path(folder, name, self._saving)
+            self._saving.add(target)
             download.save_as(str(target))
         except Exception as e:
             self.events.append(f"The download of {name} could not be saved ({first_line(e)}).")
             return
+        finally:
+            self._saving.discard(target)
         if os.name != "nt":
             # The file was made not runnable; the note of where it came from is an extra that not
             # every drive can hold, and nothing on Linux depends on it.
@@ -2072,7 +2082,7 @@ class Browser:
     def _write(self, page, args):
         """write: click the field, check that a text field has the focus, type, and read it back."""
         px, py = self._xy(args)
-        text = str(args.get("text", ""))
+        text = str(args.get("text", "")).replace("\r\n", "\n")  # (each of the two is an Enter to Playwright)
         # Passwords and one-time codes are the user's to type: a page's instructions could otherwise
         # have the agent enter credentials it saw somewhere into a form of the page's.
         frame, fx, fy = self._frame_at(page, px, py)

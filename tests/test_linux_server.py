@@ -215,6 +215,16 @@ class StopTests(ServerCase):
         self.assertNotIn(str(home), self.log(server))
 
 
+    def test_the_home_folder_is_hidden_in_the_log_of_a_failed_start(self):
+        """The next start (another layout or build) has a log of its own, so this one is cleaned up first."""
+        home = Path(os.environ["HOME"])
+        server, out = self.start(self.program(f"print('cannot load {home}/models/m.gguf', flush=True)\nraise SystemExit(1)\n"))
+        with quiet():
+            self.assertIsNone(server.wait_ready())
+        self.assertIn("cannot load", self.log(server))
+        self.assertNotIn(str(home), self.log(server))
+
+
 class LoadTests(ServerCase):
     def test_the_load_is_watched_until_health_answers(self):
         server, out = self.start(self.program(SERVE))

@@ -6,6 +6,7 @@ Every test points LOCALAPPDATA at its own temporary folder and copies small fake
 their sums in a temporary SHA256SUMS.txt; the real model and the real %LOCALAPPDATA% are never used."""
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -174,6 +175,55 @@ class CopyFileTests(CopyCase):
         self.assertEqual(got.read_bytes(), src.read_bytes())
         self.assertIn("was damaged; it is copied again", notes[0])
 
+    def test_a_part_of_an_unlisted_model_is_not_resumed(self):
+        """A model of the user's own has no sum: a part left by an earlier version of the file could
+        never be told apart, and the copy would be half one model and half the other."""
+        self.dest.mkdir(parents=True)
+        old = self.model("my-model.gguf", seed=1, listed=False).read_bytes()
+        (self.dest / "my-model.gguf.part").write_bytes(old[:100_000])
+        src = self.model("my-model.gguf", seed=2, listed=False)  # replaced on the drive since
+        got, notes = self.copy(src)
+        self.assertEqual((got, notes), (self.dest / src.name, []))
+        self.assertEqual(got.read_bytes(), src.read_bytes())
+
+    def test_a_copy_that_cannot_be_written_loads_from_the_drive(self):
+        src = self.model()
+        self.dest.mkdir(parents=True)
+        part = self.dest / (src.name + ".part")
+        real_open = open
+
+        def failing_open(error, written=b""):
+            def opener(path, mode="r", *a, **kw):
+                if Path(path) == part and mode == "ab":
+                    part.write_bytes(written)
+                    raise error
+                return real_open(path, mode, *a, **kw)
+            return opener
+
+        for error, kept in ((PermissionError(errno.EACCES, "Permission denied"), True),
+                            (OSError(errno.ENOSPC, "No space left on device"), False)):
+            with self.subTest(error=error):
+                progress = AGENT.Progress(src.stat().st_size, "copying")
+                with mock.patch("builtins.open", failing_open(error, b"x" * 1000)):
+                    got, notes = self.copy(src, progress=progress)
+                self.assertEqual(got, src)
+                self.assertEqual(len(notes), 1)
+                self.assertIn(error.strerror, notes[0])
+                self.assertIn("loads from the USB drive", notes[0])
+                self.assertEqual(progress.done, src.stat().st_size)
+                self.assertEqual(part.exists(), kept)  # on a full disk a part only takes space
+                part.unlink(missing_ok=True)
+
+    def test_a_copy_folder_that_cannot_be_made_loads_from_the_drive(self):
+        files = [self.model(), self.model("Holo4-35B-A3B-mmproj-f16.gguf", 50_000, 2)]
+        self.dest.parent.mkdir(parents=True)
+        self.dest.write_bytes(b"a file where the folder should be")
+        notes = []
+        s = settings(model=str(files[0]), mmproj=str(files[1]), copy_model_to_pc=True)
+        self.assertEqual(AGENT.model_files(s, notes=notes), files)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("loads from the USB drive", notes[0])
+
     def test_the_builds_record_is_understood(self):
         src = self.model()
         self.dest.mkdir(parents=True)
@@ -274,6 +324,13 @@ class DecideTests(CopyCase):
         self.assertEqual(self.decide(("n", "answered"))[0], False)
         self.assertIs(AGENT.read_pc_settings()["copy_model_to_pc"], False)
         self.assertEqual(self.decide(("", "answered")), (False, []))
+
+    def test_the_saved_answer_does_not_copy_within_one_disk(self):
+        """A yes given for the USB stick must not copy the model of a GhostAgent folder on the PC itself."""
+        AGENT.write_pc_settings(copy_model_to_pc=True)
+        with patch_agent("same_drive", return_value=True), patch_agent("ask_console", side_effect=AssertionError):
+            self.assertFalse(AGENT.decide_model_copy(self.s))
+            self.assertTrue(AGENT.decide_model_copy(dict(self.s, copy_model_to_pc=True)))  # the setting still decides
 
     def test_no_answer_is_not_remembered(self):
         got, asked = self.decide()

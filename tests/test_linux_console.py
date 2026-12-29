@@ -295,6 +295,12 @@ class ReadTaskTests(PtyCase):
         self.assertEqual(self.echo, " itemm\b \b x\n")  # only what came later is shown by the agent
         self.assertEqual(self.screen().count("third"), 1)
 
+    def test_the_letter_a_grave_is_not_taken_for_an_arrow_key(self):
+        # Its code is the one that starts an arrow key on Windows.
+        self.type("trouve un train\rde Lyon \u00e0 Paris")
+        self.when_reading_keys(lambda: self.type(" d\u00e9j\u00e0\x1b[A\r"))
+        self.assertEqual(self.read_task()[0], "trouve un train\nde Lyon \u00e0 Paris d\u00e9j\u00e0")
+
     def test_a_line_typed_later_is_the_next_task(self):
         self.type("first task\r")
         timer = threading.Timer(1.0, self.type, ["second task\r"])

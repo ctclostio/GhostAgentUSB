@@ -81,7 +81,10 @@ def parse_override(text):
         return None
     raw = text
     if not text.lstrip().startswith("{") and Path(text).is_file():
-        raw = Path(text).read_text(encoding="utf-8-sig")
+        try:
+            raw = Path(text).read_text(encoding="utf-8-sig")
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"Could not read the --settings-override file {text} ({first_line(e)}).")
     try:
         data = json.loads(raw)
     except ValueError as e:
@@ -307,6 +310,11 @@ def run_interactive(settings, server, browser):
                 continue
             if task.lower() in ("/forget-pc", "/forgetpc"):
                 forget_pc(settings, forget_later)
+                files = getattr(server, "files", None)
+                if files and not all(f.exists() for f in files):
+                    # The copy of the model on this PC went, although the server that loaded it runs on.
+                    # If that server crashes, the next one loads the model from the drive.
+                    server.files, server.copy_to_pc = None, False
                 continue
             if task.lower() == "/copy":
                 if last_answer is None:
@@ -440,7 +448,8 @@ def run_tasks(opts, settings, server, browser, tasks):
                 if last.get("terminal_blocked"):
                     # The task ended because these commands were outside the terminal rules (outcome "blocked").
                     row["terminal_blocked"] = last["terminal_blocked"]
-                with open(results, "a", encoding="utf-8") as f:
+                # (replace: an answer can hold half of an emoji, which must not end the run)
+                with open(results, "a", encoding="utf-8", errors="replace") as f:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 totals["answer"] += outcome == "answer"
                 totals["steps"] += last["steps"]

@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import shutil
+import urllib.parse
 from datetime import datetime
 
 from . import paths
@@ -233,7 +234,12 @@ def coerce_setting(key, value, default):
         if not isinstance(value, str):
             raise BadSetting("an address such as http://127.0.0.1:8080, or empty")
         value = value.strip().rstrip("/")
-        if value and not re.match(r"^https?://[^/\s]+$", value, re.I):
+        try:
+            urllib.parse.urlsplit(value).port  # raises for a port that is no number from 0 to 65535
+            good = not value or re.match(r"^https?://[^/\s]+$", value, re.I)
+        except ValueError:
+            good = False
+        if not good:
             raise BadSetting("an address such as http://127.0.0.1:8080, or empty")
         return value
     if key == "terminal_rules":
@@ -272,10 +278,15 @@ def coerce_setting(key, value, default):
             raise BadSetting("a number")
         return number
     if isinstance(default, list):
+        if isinstance(value, str) and key == "allowed_hosts":
+            return [h for h in re.split(r"[\s,;\"']+", value) if h]
         if isinstance(value, str):
             # Windows rules: backslashes in paths stay as they are; quotes only group the words.
-            return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t
-                    for t in shlex.split(value, posix=False)]
+            try:
+                words = shlex.split(value, posix=False)
+            except ValueError:  # a quote that is never closed
+                raise BadSetting("a list such as [\"--flag\", \"value\"], or text whose quotes are all closed") from None
+            return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t for t in words]
         if isinstance(value, list) and all(isinstance(v, (str, int, float)) and not isinstance(v, bool)
                                            for v in value):
             return [str(v) for v in value]

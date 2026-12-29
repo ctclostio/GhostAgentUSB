@@ -136,6 +136,18 @@ class DropOldestStepsTests(unittest.TestCase):
         AGENT.drop_oldest_steps(msgs, 0)
         self.assertIn("1. click_web 'button 1' at (1, 1) (failed) - note 1", notes_of(msgs))
 
+    def test_calls_that_were_not_done_are_marked(self):
+        for name, result, mark in (
+                ("click_web", AGENT.RISKY_REFUSAL, " (not done)"),
+                ("write", "Executed. Warning: no text field had focus at (1,1); nothing was typed. Current URL: x", " (not done)"),
+                ("select_option", "Executed. Option not found. Options: a | b Current URL: x", " (not done)"),
+                ("select_option", 'Executed. Selected "a". Current URL: x', ""),
+                ("click_web", "Executed. The page did not change. Current URL: x", ""),
+                ("reader_mode", LONG_PAGE, ""), ("answer", "Answer delivered to the user.", "")):
+            reply = {"content": "", "tool_calls": [tool_call("c", name)]}
+            self.assertTrue(AGENT.step_note(1, reply, {"c": result}).endswith(
+                AGENT.describe_call(name, {}) + mark), (name, result))
+
     def test_reasoning_goes_before_any_step(self):
         msgs = synthetic(20, reasoning=True)
         count = len(msgs)

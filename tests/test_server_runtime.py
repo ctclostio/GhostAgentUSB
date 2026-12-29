@@ -513,6 +513,25 @@ class ServerArgsTests(unittest.TestCase):
             server.start()
         self.assertIn("No port between", str(cm.exception))
 
+    def test_the_port_search_ends_at_the_last_port(self):
+        folder = scratch_paths(self)
+        exe = folder / "bin" / "cpu" / AGENT.LLAMA_SERVER_EXE
+        exe.parent.mkdir(parents=True)
+        real, tried = AGENT.port_bindable, []
+
+        def busy_up_to_the_last(port):
+            tried.append(port)
+            return False if port <= 65535 else real(port)
+
+        server = AGENT.LlamaServer(settings(port=65534))
+        with patch_agent("pick_backend", return_value=("cpu", exe, None)), \
+                patch_agent("model_files", return_value=[Path("m.gguf"), Path("p.gguf")]), \
+                patch_agent("port_bindable", busy_up_to_the_last), quiet(), \
+                self.assertRaises(SystemExit) as cm:
+            server.start()
+        self.assertEqual(tried, [65534, 65535])
+        self.assertIn("No port between 65534 and 65535", str(cm.exception))
+
     def test_the_port_search_does_not_wait_on_a_free_port(self):
         """A connect test to a port nobody listens on waits about two seconds on Windows; the search
         uses a short timeout, and still skips a program that listens on every address."""
@@ -923,6 +942,35 @@ class StartAndRestartTests(unittest.TestCase):
         self.assertEqual(copied, ["first answer", "second"])
         self.assertIn("The last answer is on the clipboard", text)
         self.assertIn("Remote debugging stays allowed", text)
+
+    def test_a_crash_after_forget_pc_loads_the_model_from_the_drive(self):
+        """/forget-pc deletes the PC's copy of the model while the server that loaded it runs on; a
+        restart after a crash must not ask llama-server for the deleted files."""
+        server = self.fake_llama_server(settings(port=helpers.free_port()))
+        copies = [self.folder / "pc" / name for name in ("m.gguf", "p.gguf")]
+        copies[0].parent.mkdir()
+        for f in copies:
+            f.write_bytes(b"x")
+        server.files, server.copy_to_pc = list(copies), True
+        browser = StubBrowser()
+        browser.start = lambda start_url=None: None
+        browser.close = lambda: None
+
+        def forget(s, later):
+            for f in copies:
+                f.unlink()
+
+        def crash_and_quit():
+            server.proc.kill()
+            server.proc.wait(10)
+            self.assertIsNotNone(server.restart())
+            return "/quit"
+
+        answers = [lambda: "/forget-pc", crash_and_quit]
+        with quiet(), mock.patch("builtins.input", lambda prompt="": answers.pop(0)()), patch_agent("forget_pc", forget):
+            self.assertEqual(AGENT.run_interactive(settings(), server, browser), 0)
+        self.assertEqual(server.files, [Path("m.gguf"), Path("p.gguf")])  # the drive's (fake_llama_server)
+        self.assertIs(server.copy_to_pc, False)
 
 
 class LoadWatchTests(unittest.TestCase):
