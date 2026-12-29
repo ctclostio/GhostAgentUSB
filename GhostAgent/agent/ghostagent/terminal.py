@@ -234,11 +234,19 @@ TERMINAL_MIN_FREE_BYTES = 1 << 30   # a command is stopped when the disk its out
 # set-user-ID programs such as sudo, su and pkexec, and programs with file capabilities, then run
 # without them, however they are named or reached), and drops what could be passed on. If that cannot
 # be done, or the process is root after all, nothing runs. Then it becomes the shell. The command is
-# an argument of its own ($2), never part of the shell's own text, so an open quote or a here-document
-# in it cannot swallow anything; the trap writes the folder the shell ends in to the agent.
+# an argument of its own ($1), never part of the shell's own text, so an open quote or a here-document
+# in it cannot swallow anything.
+#
+# The shell writes the folder it ends in to a file of the agent's: after the command, and from an EXIT
+# trap when the command exits by itself. By the file's path and never through a descriptor, because
+# every descriptor number is the command's to use (exec 3>log.txt). The report is made in a subshell
+# by the shell's own pwd, not by a function or alias of the command, and only of a folder that is the
+# one the shell is really in (bash remembers the name of a folder that was moved away). Nothing is written when the
+# command left no shell to do it (exec, its own EXIT trap and then exit, set -n, a signal): the agent
+# then knows that it does not know the folder.
 _TERMINAL_LAUNCH_CODE = r"""
-import ctypes, os, signal, sys
-shell, command, fd = sys.argv[1], sys.argv[2], int(sys.argv[3])
+import ctypes, os, shlex, signal, sys
+shell, command, fd, folder_file = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 def refuse(why):
     try:
         os.write(fd, ("!" + why + "\n").encode("ascii"))
@@ -257,18 +265,18 @@ except Exception:
     done = False
 if not done:
     refuse("no_new_privs")
-if fd != 3:
-    os.dup2(fd, 3)  # (a plain sh only knows descriptors of one digit)
-    os.close(fd)
-    fd = 3
+os.set_inheritable(fd, False)  # only for refuse(): the shell gets no descriptor of the agent's
 # Python starts with these two ignored, and what is ignored stays so in the shell and all it runs: the
 # writer of "yes | head -1" would not end with its reader.
 for sig in (signal.SIGPIPE, signal.SIGXFSZ):
     signal.signal(sig, signal.SIG_DFL)
-script = 'trap "pwd -P >&$1" EXIT; eval "$2"'
+report = (r'(\unset -f command && d=$(\command pwd -P) && \command [ "$d" -ef . ] && \command printf "%s\n" "$d" >|'
+          + shlex.quote(folder_file) + ') || :')
+script = ('trap ' + shlex.quote('{ ' + report + '; } 2>/dev/null') + ' EXIT; eval "$1"; '
+          '{ set -- "$?"; ' + report + '; } 2>/dev/null; exit "$1"')
 args = [shell, "--noprofile", "--norc"] if os.path.basename(shell) == "bash" else [shell]
 try:
-    os.execv(shell, args + ["-c", script, "ghostagent", str(fd), command])
+    os.execv(shell, args + ["-c", script, "ghostagent", command])
 except OSError:
     refuse("shell")
 """
@@ -319,6 +327,28 @@ def _terminal_disk_low(folder):
         return False
 
 
+def _terminal_folder_report(path):
+    """The folder a shell reported in this file (see _TERMINAL_LAUNCH_CODE), or None when there is no
+    whole report of a folder that exists, or its name cannot be shown (a line break, bytes that are no
+    text). The file is deleted."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            folder = os.read(fd, 65536).decode("utf-8")
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        folder = ""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    if folder.count("\n") != 1 or not folder.endswith("\n"):
+        return None
+    folder = folder[:-1]
+    return folder if os.path.isabs(folder) and os.path.isdir(folder) else None
+
+
 def terminal_run_command(command, cwd, output, timeout=0, label="command"):
     """Run one command in a shell, as this user, and feed everything it prints (stdout and stderr, in
     the order written) to `output`. The command gets no input and no terminal, runs in a session of
@@ -329,17 +359,23 @@ def terminal_run_command(command, cwd, output, timeout=0, label="command"):
 
     Returns {"state": "exit 0" | "exit N" | "ended by signal ..." | "stopped ..." | "not started ...",
     "ok": exit code 0, "seconds": how long it took, "cwd": the folder the shell ended in (None when
-    unknown), "background": something it started still holds its output open}."""
+    unknown), "cwd_lost": the command ran and that folder is unknown or gone, so nothing may go on as
+    if it were known, "background": something it started still holds its output open}."""
+    folder_file = output.path.with_name(output.path.stem + "-folder.txt")
     status_r, status_w = os.pipe()
     try:
+        os.close(os.open(folder_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
         proc = subprocess.Popen(
-            [sys.executable, "-I", "-B", "-c", _TERMINAL_LAUNCH_CODE, terminal_shell(), command, str(status_w)],
+            [sys.executable, "-I", "-B", "-c", _TERMINAL_LAUNCH_CODE, terminal_shell(), command, str(status_w),
+             str(folder_file)],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=cwd,
             env=terminal_environment(), start_new_session=True, pass_fds=(status_w,))
     except (OSError, ValueError) as e:
         os.close(status_r)
         os.close(status_w)
-        return {"state": f"not started: {first_line(e)}", "ok": False, "seconds": 0.0, "cwd": None, "background": False}
+        _terminal_folder_report(folder_file)
+        return {"state": f"not started: {first_line(e)}", "ok": False, "seconds": 0.0, "cwd": None, "cwd_lost": False,
+                "background": False}
     os.close(status_w)
     linux_reaper_add(proc.pid)  # ended with the agent, even when the agent is killed
     pipe = proc.stdout.fileno()
@@ -414,16 +450,15 @@ def terminal_run_command(command, cwd, output, timeout=0, label="command"):
         except OSError:
             pass
         os.close(status_r)
+        folder = _terminal_folder_report(folder_file)
         try:
             output.close()
         except OSError:
             pass
     seconds = time.monotonic() - t0
-    lines = [line for line in report.decode("utf-8", "replace").split("\n") if line]
-    refusal = next((line[1:] for line in lines if line.startswith("!")), None)
-    folder = lines[-1] if lines and refusal is None and os.path.isabs(lines[-1]) and os.path.isdir(lines[-1]) else None
+    refusal = report.decode("ascii", "replace").strip()[1:]  # (empty when the shell was started)
     code = proc.returncode
-    if refusal is not None and code == 126:
+    if refusal:
         state, ok = _TERMINAL_REFUSALS.get(refusal, "not started"), False
     elif stopped is not None:
         state, ok = stopped, False
@@ -435,7 +470,8 @@ def terminal_run_command(command, cwd, output, timeout=0, label="command"):
         state, ok = f"ended by signal {name}", False
     else:
         state, ok = f"exit {code}", code == 0
-    return {"state": state, "ok": ok, "seconds": seconds, "cwd": folder, "background": background and stopped is None}
+    return {"state": state, "ok": ok, "seconds": seconds, "cwd": folder, "cwd_lost": folder is None and not refusal,
+            "background": background and stopped is None}
 
 
 # --------------------------------------------------------------------------------------------
@@ -864,6 +900,12 @@ class Terminal:
             gone, self.cwd = self.cwd, None
             return not_run(f"the folder it would start in, {gone}, is gone. The next command starts in the folder "
                            f"{self.folder()}.")
+        if k and plan.get("cwd_lost"):
+            # The plan was made for the folder the last step went to, not for the one that step began in.
+            return not_run(f"the folder step {k} ended in is not known (it was deleted, or the command replaced the "
+                           "shell with exec or ended it with its own EXIT trap), and a command in the wrong folder can "
+                           f"do harm. The next command starts in the folder {self.folder()}: cd first if it belongs "
+                           "elsewhere.")
         try:
             output = self._new_output()
         except OSError as e:
@@ -893,6 +935,7 @@ class Terminal:
             output.close()
         if result.get("cwd"):
             self.cwd = result["cwd"]
+        plan["cwd_lost"] = lost = bool(result.get("cwd_lost"))
         steps[k]["ended"], steps[k]["output"] = result["state"], output.number
         self.done.append((command, result["state"]))
         if not result["ok"]:
@@ -912,7 +955,10 @@ class Terminal:
                          "closes.")
         if self.cwd and not os.path.isdir(self.cwd) and (step == len(steps) or not result["ok"]):
             self.cwd = self.folder()  # the plan ends here and has deleted its folder
-        if self.cwd and self.cwd != folder:
+        if lost and (step == len(steps) or not result["ok"]):
+            notes.append("The folder this command ended in is not known, or is gone. The next command starts in the "
+                         f"folder {self.folder()}.")
+        elif self.cwd and self.cwd != folder:
             notes.append(f"The next command starts in the folder {self.cwd}.")
         return output, notes, bool(result["ok"])
 
