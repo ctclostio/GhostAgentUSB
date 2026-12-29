@@ -23,7 +23,7 @@ from .console import c, clean, first_line, info, one_line, warn
 from .guards import (ERROR_SCHEMES, HEADLESS_UNSAFE_DEFAULT_SWITCHES, INTERNAL_SCHEMES, PASSWORD_REFUSAL,
                      RISKY_REFUSAL, ToolRefused, UNSAFE_DEFAULT_SWITCHES, host_is_local, host_listed, normalise_host,
                      playwright_feature_switches, risky_words, untrusted, url_scheme, vet_url)
-from .keys import BadKeys, PASTE_REFUSAL, activates, is_paste, parse_keys, types_text
+from .keys import BadKeys, PASTE_REFUSAL, activates, is_paste, parse_keys, submits, types_text
 from .linuxsys import IS_LINUX, linux_shared_drive
 from .modelclient import StepCancelled, ctrl_c_stops_task
 from .pagehelpers import (BUSY_RESULT, PageBusy, READER_JS_SECONDS, STALL_ALERT, StallDetector, action_signature,
@@ -1038,7 +1038,7 @@ class Browser:
                 ok, outcome = True, "accepted"
                 answer = dialog.default_value if kind == "prompt" else None
             elif policy == "ask" and self.can_ask:
-                ok, how = ask_yes_no(f'The page asks: "{clean(message)}". Allow?')
+                ok, how = ask_yes_no(f'The page asks: "{one_line(clean(message), 300)}". Allow?')
                 if ok and kind == "prompt":
                     answer, how = ask_console("Text to send (edit it, then press Enter; Esc cancels):",
                                               prefill=dialog.default_value or "", private=True)
@@ -1900,7 +1900,7 @@ class Browser:
             if options is not None:
                 self.last_ok = False  # not clicked: what the model meant to do next did not happen
                 return ("That is a dropdown menu, so it was not opened. Its options are: "
-                        + " | ".join(options) + ". Use select_option with the same coordinates to choose one."
+                        + untrusted(" | ".join(options)) + ". Use select_option with the same coordinates to choose one."
                         + f" Current URL: {page.url}"), None
             if left:
                 self._confirm_risky(page, px, py, "click")
@@ -1941,7 +1941,7 @@ class Browser:
                 else:
                     secret = None
                 if activates(combo):
-                    self._confirm_risky_key(page, submits=not types_text(combo))  # Space types in a field
+                    self._confirm_risky_key(page, submits=submits(combo))  # Space types in a field
                 self._gesture()
                 page.keyboard.press(combo)
             self._gesture()
@@ -2081,6 +2081,8 @@ class Browser:
         # A line break in the text is typed as Enter, so it submits the form just like enter (press_enter).
         if args.get("enter") or re.search(r"[\r\n]", text):
             self._confirm_risky(page, px, py, "submit")
+        # The click that gives the field the focus is a real one: on a button it presses the button.
+        self._confirm_risky(page, px, py, "click")
         self._gesture()
         page.mouse.click(px, py, delay=50)
         self._gesture()

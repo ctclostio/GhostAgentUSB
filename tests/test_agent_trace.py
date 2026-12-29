@@ -139,6 +139,13 @@ class StepTraceTests(unittest.TestCase):
         self.assertIn("https://example.test/b", lines[3]["args_summary"])
         self.assertEqual(lines[4]["args_summary"], f'answer {{"content": "<{len(SECRET_ANSWER)} chars>"}}')
 
+    def test_keys_that_type_text_are_counted_in_the_trace(self):
+        summary = AGENT.trace_args_summary
+        for keys, shown in (("5 5 5 0 1 9 9 Enter", "<7 chars> Enter"), ("Tab h Shift+I Space Digit1 Tab", "Tab <4 chars> Tab"),
+                            ("ctrl + a", "Control+a"), ('["ctrl", "Enter"]', "Control+Enter"), ("Page Down", "PageDown")):
+            self.assertEqual(summary("press_keys_web", {"keys": keys}), 'press_keys_web {"keys": "' + shown + '"}', keys)
+        self.assertEqual(summary("press_keys_web", {"keys": None}), 'press_keys_web {"keys": ""}')
+
     def test_trace_url(self):
         u = AGENT.trace_url
         self.assertEqual(u("https://user:pw@Example.test:8443/a/b?q=secret#frag"), "https://example.test:8443/a/b")

@@ -16,7 +16,8 @@ from security_support import FakeKeyboard, SiteBrowserCase, use_keyboard
 class KeyNameTests(unittest.TestCase):
     def test_every_spelling_of_the_paste_chord_is_refused(self):
         for keys in ("ControlOrMeta+v", "ControlOrMeta+V", "Control+KeyV", "control + keyv", "Meta+KeyV",
-                     "Control+Shift+KeyV", "ctrl+V", "Shift+Insert"):
+                     "Control+Shift+KeyV", "ctrl+V", "Shift+Insert", "ControlLeft+v", "ControlRight+KeyV", "MetaLeft+v",
+                     "ShiftRight+Insert"):
             presses = AGENT.key_presses(keys)
             self.assertTrue(any(AGENT.is_paste(k) for k in presses), keys)
         for keys in ("Control+KeyC", "KeyV", "Control+A", "Shift+KeyV", "Insert"):
@@ -24,16 +25,28 @@ class KeyNameTests(unittest.TestCase):
             self.assertFalse(any(AGENT.is_paste(k) for k in presses), keys)
 
     def test_key_codes_count_as_typing(self):
-        for combo in ("a", "Shift+A", "Space", "KeyA", "Shift+KeyB", "Digit1", "Numpad5", "Equal", "Slash", "NumpadAdd"):
+        for combo in ("a", "Shift+A", "Space", "KeyA", "Shift+KeyB", "Digit1", "Numpad5", "Equal", "Slash", "NumpadAdd",
+                      "ShiftLeft+a", "ShiftRight+Digit1", "AltGraph+a", "+", "Shift++"):
             self.assertTrue(AGENT.types_text(AGENT.normalize_key(combo)), combo)
         for combo in ("Tab", "Enter", "Escape", "F5", "Control+A", "ArrowLeft", "Shift+Tab", "Backspace", "PageDown"):
             self.assertFalse(AGENT.types_text(AGENT.normalize_key(combo)), combo)
 
     def test_presses_that_set_off_a_button(self):
-        for combo in ("Enter", "Control+Enter", "NumpadEnter", "Space"):
+        for combo in ("Enter", "Control+Enter", "NumpadEnter", "Space", "Shift+Space", "Control+Space"):
             self.assertTrue(AGENT.activates(AGENT.normalize_key(combo)), combo)
-        for combo in ("Tab", "a", "Shift+Space", "Escape"):
+        for combo in ("Tab", "a", "Escape"):
             self.assertFalse(AGENT.activates(AGENT.normalize_key(combo)), combo)
+        # Only Enter submits the form around a field; Space types in it.
+        self.assertTrue(AGENT.submits("Control+Enter"))
+        self.assertFalse(AGENT.submits("Space") or AGENT.submits("Shift+Space") or AGENT.submits("Control+Space"))
+
+    def test_only_modifiers_can_be_held(self):
+        # Playwright presses every key of a chord, and the checks look at the last one.
+        for keys in ("Enter+Escape", "Space+Shift", "a+b", "Control+v+a", '["Tab", "Enter"]', "Control+a+Delete"):
+            with self.assertRaises(AGENT.BadKeys, msg=keys) as cm:
+                AGENT.parse_keys(keys)
+            self.assertIn("nothing was pressed", str(cm.exception))
+        self.assertEqual(AGENT.parse_keys("ControlLeft+Shift+k Shift+Tab"), ["ControlLeft+Shift+K", "Shift+Tab"])
 
 
 class KeyGuardBrowserTests(SiteBrowserCase):

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import runstate
 from .console import LiveLine, _ESCAPE_RE, c, clean, console_only, first_line, info, one_line, warn
-from .guards import UNTRUSTED_TAG_RE, untrusted
+from .guards import strip_agent_tags, untrusted
 from .linuxsys import IS_LINUX, LINUX_SHELLS, linux_reaper_add, linux_shell
 from .pagejs import READER_CHUNK, READER_MAX_CHUNK
 from .paths import keep_private, log_only, pc_data_dir
@@ -721,7 +721,7 @@ class Terminal:
                 break
         failed = len(ran) if plan["ended"] else 0
         ended = f"stopped at step {failed}: {plan['steps'][failed - 1]['ended']}" if failed else "all ran"
-        lines = [UNTRUSTED_TAG_RE.sub("", f"{head} ({n} step{'' if n == 1 else 's'}, {ended}): "
+        lines = [strip_agent_tags(f"{head} ({n} step{'' if n == 1 else 's'}, {ended}): "
                                           + one_line("; ".join(commands), 200))]
         shares = iter(terminal_inline_shares([output.chars for output, _ in ran if output is not None], READER_CHUNK))
         for k, (output, notes) in enumerate(ran):
@@ -861,7 +861,7 @@ class Terminal:
             return not_run("this PC's disk has less than 1 GiB free, and everything a command prints is kept. "
                            "Call answer and tell the user.")
         label = f"step {step} of {len(steps)}"
-        output.header = UNTRUSTED_TAG_RE.sub("", f"Output {output.number} ({label}, not finished) of: {one_line(command, 150)}")
+        output.header = strip_agent_tags(f"Output {output.number} ({label}, not finished) of: {one_line(command, 150)}")
         for line in _terminal_command_lines(f"    runs:   {label}: ", command):
             print(c(clean(line), "36"), flush=True)
         folder = self.folder()
@@ -886,7 +886,7 @@ class Terminal:
             plan["ended"] = f"step {step} failed ({result['state']})"
         header = (f"Output {output.number} ({label}, {result['state']}, {result['seconds']:.1f} s, {output.chars} "
                   f"characters) of: {one_line(command, 150)}")
-        output.header = UNTRUSTED_TAG_RE.sub("", header)
+        output.header = strip_agent_tags(header)
         print(c(f"    {label}: {result['state']} ({result['seconds']:.1f} s, {output.chars} characters, output "
                 f"{output.number})", "90" if result["ok"] else "33"), flush=True)
         self._preview(output)
@@ -936,7 +936,7 @@ class Terminal:
         if not total:
             lines.append("[The command printed nothing.]")
         else:
-            lines.append(untrusted(output.read(a, b)))
+            lines.append(untrusted(output.read(a, b), terminal=True))
             if a == 0 and b == total:
                 lines.append(f"[Showing all {total} characters]")
             else:

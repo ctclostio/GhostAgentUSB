@@ -40,6 +40,12 @@ class KeyChordTests(unittest.TestCase):
         self.assertEqual(self.keys("shift+v"), ["Shift+V"])
         self.assertEqual(self.keys("ctrl+A"), ["Control+a"])
 
+    def test_key_names_in_any_case_get_playwrights_spelling(self):
+        # Playwright's names are case-sensitive: "Contextmenu" is an unknown key to it.
+        for name in AGENT.KNOWN_KEYS.values():
+            self.assertEqual(self.keys(name.lower()), [name])
+        self.assertEqual(self.keys("shift + contextmenu"), ["Shift+ContextMenu"])
+
     def test_an_unknown_key_presses_nothing(self):
         for text in ("Foo", "ctrl + foo", "Tab Bogus"):
             with self.assertRaises(AGENT.BadKeys) as cm:

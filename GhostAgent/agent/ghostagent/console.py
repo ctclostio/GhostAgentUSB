@@ -149,13 +149,15 @@ _COLOUR_CODES_RE = re.compile(r"(?:\x1b\[[0-9;]*m)+")
 
 # The line editor: a small program of its own that reads one line from the terminal with Python's
 # readline (see read_edited_line for why it is not done in the agent's own process). It gets where to
-# write its answer, the agent's process id, and the prompt and the earlier lines as JSON. It ends
-# with the terminal, and with the agent.
+# write its answer and the agent's process id as arguments, and the prompt and the earlier lines as
+# JSON in a variable of its environment: arguments show in every account's process list, and earlier
+# tasks are the user's own. It ends with the terminal, and with the agent.
+_LINE_EDITOR_VARIABLE = "GHOSTAGENT_LINE_EDITOR"
 _LINE_EDITOR_CODE = r"""
 import json, os, signal, sys, threading, time
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGHUP})
-out, agent, spec = int(sys.argv[1]), int(sys.argv[2]), json.loads(sys.argv[3])
+out, agent, spec = int(sys.argv[1]), int(sys.argv[2]), json.loads(os.environ["GHOSTAGENT_LINE_EDITOR"])
 def answer(**reply):
     try:
         os.write(out, json.dumps(reply).encode("utf-8"))
@@ -268,8 +270,8 @@ def read_edited_line(prompt):
     proc, data = None, b""
     try:
         try:
-            proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", _LINE_EDITOR_CODE, str(put), str(os.getpid()),
-                                     spec], pass_fds=(put,))
+            proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", _LINE_EDITOR_CODE, str(put), str(os.getpid())],
+                                    pass_fds=(put,), env={**os.environ, _LINE_EDITOR_VARIABLE: spec})
         except (OSError, ValueError):
             _LINE_EDITOR_FAILED = True
             return None

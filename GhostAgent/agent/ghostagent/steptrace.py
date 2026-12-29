@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import paths
 from .console import first_line, one_line, warn
+from .keys import key_presses, types_text
 from .tools import describe_call
 
 
@@ -72,6 +73,22 @@ def trace_error(text):
     return one_line(URL_IN_TEXT_RE.sub(lambda m: trace_url(m.group(0)) or "<address>", str(text)), 300)
 
 
+def trace_keys(keys):
+    """A press_keys_web argument for the trace: each run of presses that type characters becomes
+    '<N chars>' (a phone number or a code can be typed key by key); Enter, Tab, Control+a stay."""
+    out, typed = [], 0
+    for press in key_presses(keys) + [None]:
+        if press is not None and types_text(press):
+            typed += 1
+            continue
+        if typed:
+            out.append(f"<{typed} chars>")
+            typed = 0
+        if press is not None:
+            out.append(press)
+    return " ".join(out)
+
+
 def trace_args_summary(name, args):
     """describe_call() for the trace: typed text, answers and search words become '<N chars>', and
     addresses lose their query."""
@@ -79,6 +96,8 @@ def trace_args_summary(name, args):
     for k, v in args.items():
         if k in REDACTED_ARGS:
             safe[k] = f"<{len(str(v))} chars>"
+        elif k == "keys":
+            safe[k] = trace_keys(v)
         elif k in URL_ARGS:
             u = str(v).strip()
             if u and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", u):

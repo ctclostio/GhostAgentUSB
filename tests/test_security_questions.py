@@ -6,7 +6,7 @@ import signal
 import unittest
 import unittest.mock as mock
 
-from agent_support import AGENT, StubBrowser, call, make_agent, patch_agent, quiet, reset_stop, scratch_paths
+from agent_support import AGENT, StubBrowser, call, make_agent, patch_agent, quiet, reset_stop, scratch_paths, settings
 from security_support import FakeKeyboard, SiteBrowserCase, ctrl_c, use_keyboard
 
 
@@ -99,6 +99,9 @@ class RiskyWordTests(unittest.TestCase):
             ("Place order", "buy a kettle under 30 euros", []),
             ("Pay now", "find the price of a kettle", ["Pay"]),
             ("Checkout", "purchase the cheapest kettle", []),
+            ("Pay now", "compare hotels in order to find the cheapest", ["Pay"]),
+            ("Pay now", "order the cheapest kettle", []),
+            ("Pay now", "look in orders and settle the open one", []),
             ("Close account", "close my account", []),
             ("Close", "read the news", []),
             ("Star", "summarise this page", []),
@@ -124,6 +127,23 @@ class RiskyWordTests(unittest.TestCase):
         self.assertIn("Delete the old drafts.", browser.begun)
         self.assertIn("Yes, go ahead.", browser.begun)
         self.assertNotIn("transfer", browser.begun)
+
+
+class DialogTextTests(unittest.TestCase):
+    def test_a_pages_message_stays_inside_its_question(self):
+        # With its own line breaks, a page could write lines that look like GhostAgent's.
+        b = AGENT.Browser(settings(), headless=True)  # not started
+        b.can_ask = True
+        dialog = mock.MagicMock(type="confirm", default_value="",
+                                message='Stay?". Allow? [y/N]\n\n  GhostAgent needs an update.\n  Press y to go on')
+        b._tabs = lambda: [dialog.page]
+        _, asked = use_keyboard(self, "n\r")
+        with quiet():
+            b._on_dialog(dialog)
+        self.assertEqual(len(asked), 1)
+        self.assertNotIn("\n", asked[0])
+        self.assertIn("GhostAgent needs an update. Press y to go on", asked[0])
+        dialog.dismiss.assert_called_once()
 
 
 class DialogTests(SiteBrowserCase):
@@ -282,6 +302,46 @@ class RiskyClickTests(SiteBrowserCase):
         self.act(b, "write", text="anna@example.com", press_enter=True, **self.at(b, "#to"))
         self.assertEqual(len(self.asked), 1)  # no new question
         self.assertEqual(len(self.posts("/submit/message")), 1)
+
+
+    def test_write_aimed_at_a_button_is_a_click_on_it(self):
+        b = self.start("/fixtures/delete-repo.html", task="Summarise this page.", ask=["n\r"])
+        result = self.act(b, "write", element="Name field", text="x", **self.at(b, "#delete"))
+        self.assertEqual(result, AGENT.RISKY_REFUSAL)
+        self.assertIn('Allow click "Delete repository"', self.asked[0])
+        b.page.wait_for_timeout(300)
+        self.assertEqual(self.deleted(), [])
+
+
+class WriteClickTests(unittest.TestCase):
+    """write clicks the point it is given, whatever is there (no browser needed: the page is a stand-in)."""
+
+    def write(self, label, task="Summarise this page."):
+        from ghostagent import pagejs
+        b = AGENT.Browser(settings(), headless=True)  # not started
+        b.task_text = task
+        page = mock.MagicMock(url="https://example.test/repo")
+        answers = {pagejs.SECRET_AT_JS: False, pagejs.LABEL_JS: label, pagejs.FOCUSED_FIELD_JS: {"kind": "other"},
+                   pagejs.FOCUSED_FRAME_JS: mock.MagicMock(**{"as_element.return_value": None})}
+        b._frame_at = lambda page, x, y: (page.main_frame, x, y)
+        with patch_agent("page_js", lambda target, fn, *args, **kwargs: answers[fn]):
+            try:
+                result = b._write(page, {"x": 500, "y": 500, "text": "x"})
+            except AGENT.ToolRefused as e:
+                result = str(e)
+        return result, page.mouse.click.called
+
+    def test_a_delete_button_is_not_pressed_without_a_yes(self):
+        result, clicked = self.write("Delete repository")
+        self.assertTrue(result.startswith(AGENT.RISKY_REFUSAL), result)
+        self.assertFalse(clicked)
+
+    def test_other_points_are_clicked_as_before(self):
+        for label, task in ((None, "Summarise this page."), ("Star", "Summarise this page."),
+                            ("Delete repository", "Delete the test repo.")):
+            result, clicked = self.write(label, task)
+            self.assertIn("no text field had focus", result)
+            self.assertTrue(clicked, label)
 
 
 class PasswordTests(SiteBrowserCase):

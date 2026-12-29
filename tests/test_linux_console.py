@@ -452,6 +452,11 @@ class LineEditingTests(PtyCase):
         self.type("bcd\x1b[Ha\x1b[Fe\x1b[D\x1b[3~\tz\x7f\r")  # Home, End, left, Delete, a tab, Backspace
         self.assertEqual(self.result(out)["tasks"][2:], ["abcd", True])
         self.prompt(2)
+        # Every account on the PC can read the arguments of a program that runs: no earlier task in them.
+        (editor,) = Path(f"/proc/{child.pid}/task/{child.pid}/children").read_text().split()
+        arguments = Path(f"/proc/{editor}/cmdline").read_bytes()
+        self.assertIn(b"readline", arguments)
+        self.assertNotIn(b"example", arguments)
         self.type("\x1b[A\x1b[A now\r")  # twice up: the first task again
         self.assertEqual(self.result(out)["tasks"][4:], ["open example.com now", True])
         self.prompt(3)
