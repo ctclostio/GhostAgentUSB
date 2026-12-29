@@ -17,6 +17,12 @@ TERMINAL_MAX_COMMANDS = 20
 TERMINAL_MAX_COMMAND_CHARS = 2000
 
 
+# Characters that Unicode files under letters, marks and symbols although nothing shows: the combining
+# joiner, the Hangul and Khmer fillers, the variation selectors and the blank braille pattern.
+_TERMINAL_BLANK_RE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+                                "\U000e0100-\U000e01ef]")
+
+
 def terminal_hidden_character(text):
     """The first character of `text` that would not show on the approval screen, as (position, name),
     or None: control characters other than newline and tab, characters that take no room or change the
@@ -25,7 +31,7 @@ def terminal_hidden_character(text):
         if ch in "\n\t" or " " <= ch <= "~":
             continue
         kind = unicodedata.category(ch)
-        if kind[0] == "C" or kind in ("Zs", "Zl", "Zp"):
+        if kind[0] == "C" or kind in ("Zs", "Zl", "Zp") or _TERMINAL_BLANK_RE.match(ch):
             return i, unicodedata.name(ch, f"U+{ord(ch):04X}")
     return None
 
@@ -83,6 +89,13 @@ def terminal_loose_segments(command):
     return [words for words in (part.split() for part in _TERMINAL_BREAK_RE.split(plain)) if words]
 
 
+def _terminal_readings(command):
+    """The command as it stands and, when lines end in a backslash, also with those lines joined to the
+    next as the shell does. Both, because after a comment or a second backslash the shell does not."""
+    joined = command.replace("\\\n", "")
+    return [command] if joined == command else [command, joined]
+
+
 def _terminal_name(word):
     return os.path.basename(word.rstrip("/")) if "/" in word else word
 
@@ -90,7 +103,8 @@ def _terminal_name(word):
 def _terminal_command_words(words):
     """The words of one loose segment that may be the program it runs: the first one after any
     VAR=value in front; and when that one runs the command given after it (env, timeout, bash -c, find
-    -exec ...), every word after it too, since which of them is the program depends on its options."""
+    -exec ...), every word after it too, since which of them is the program depends on its options. For
+    python -m, the module as well."""
     rest = list(words)
     while rest and _TERMINAL_ASSIGNMENT_RE.match(rest[0]):
         rest.pop(0)
@@ -98,13 +112,16 @@ def _terminal_command_words(words):
         return []
     if _terminal_name(rest[0]) in TERMINAL_WRAPPER_WORDS or any(w in TERMINAL_WRAPPER_WORDS for w in rest):
         return [_terminal_name(w) for w in rest]
-    return [_terminal_name(rest[0])]
+    name = _terminal_name(rest[0])
+    if "-m" in rest[:-1] and re.fullmatch(r"python[0-9.]*", name):
+        return [name, rest[rest.index("-m") + 1]]  # python -m pip ... is pip ...
+    return [name]
 
 
 def terminal_escalation(command):
     """The word in `command` that asks for root or leaves the tool's limits (sudo, su, pkexec,
     systemd-run ...; an ssh to root), or None. Best effort: see terminal_loose_segments."""
-    for words in terminal_loose_segments(command):
+    for words in [words for reading in _terminal_readings(command) for words in terminal_loose_segments(reading)]:
         names = _terminal_command_words(words)
         for name in names:
             if name in TERMINAL_ROOT_WORDS or name in TERMINAL_OUTSIDE_WORDS:
@@ -165,11 +182,28 @@ def terminal_risk_tags(command):
     """Short notes for the approval screen about what a command may do, best effort and in a fixed
     order (see the TERMINAL_TAG_ names). No note does not mean the command is harmless."""
     tags = set()
+    for reading in _terminal_readings(command):
+        tags |= _terminal_reading_tags(reading)
+    order = (TERMINAL_TAG_DELETES, TERMINAL_TAG_OVERWRITES, TERMINAL_TAG_NETWORK, TERMINAL_TAG_SECRETS,
+             TERMINAL_TAG_REMOTE_CODE, TERMINAL_TAG_STARTUP, TERMINAL_TAG_AGENT)
+    return [tag for tag in order if tag in tags]
+
+
+def _terminal_reading_tags(command):
+    tags = set()
     plain = _TERMINAL_QUOTING_RE.sub("", command)
     # A file written by redirection: > or >| with a target other than /dev/null or another descriptor.
-    for m in re.finditer(r"(?<![>&0-9])(?:[0-9]*|&)>(?!>)\|?\s*(&?[^\s;|&()<>]*)", plain):
-        if not m.group(1).startswith("&") and m.group(1) not in ("/dev/null", "/dev/stderr", "/dev/stdout"):
+    for m in re.finditer(r"(?<![>&0-9])(?:[0-9]*|&)>(?!>)\|?\s*(&?\s*[^\s;|&()<>]*)", plain):
+        # (>&2 and >&- are descriptors; >& with a name writes a file, as &> does)
+        if (not re.fullmatch(r"&\s*(?:[0-9]*-?|\$.*)", m.group(1))
+                and m.group(1).lstrip("& ") not in ("/dev/null", "/dev/stderr", "/dev/stdout")):
             tags.add(TERMINAL_TAG_OVERWRITES)
+    # What a program fetches put straight into one that runs it: bash <(curl ...), sh -c "$(curl ...)".
+    for m in re.finditer(r"(?:<\(|\$\(|`)\s*([^\s;|&()<>`]+)", plain):
+        if _terminal_name(m.group(1)) in _TERMINAL_FETCHERS:
+            before = _TERMINAL_BREAK_RE.split(plain[:m.start()])[-1].split()
+            if any(name in _TERMINAL_INTERPRETERS for name in _terminal_command_words(before)):
+                tags.add(TERMINAL_TAG_REMOTE_CODE)
     fetched = False
     for words in terminal_loose_segments(command):
         names = _terminal_command_words(words)
@@ -185,17 +219,17 @@ def terminal_risk_tags(command):
                     tags.add(TERMINAL_TAG_REMOTE_CODE)
             if fetched and name in _TERMINAL_INTERPRETERS:
                 tags.add(TERMINAL_TAG_REMOTE_CODE)
+            if name in ("git", "hg", "svn"):
+                if any(w in _TERMINAL_GIT_NETWORK for w in words[1:]) or name == "svn":
+                    tags.add(TERMINAL_TAG_NETWORK)
+                if any(w in ("clean", "reset", "checkout", "restore", "rm", "stash") for w in words[1:]):
+                    tags.add(TERMINAL_TAG_DELETES)
+            if name == "sed" and any(re.match(r"-[nErsuz]*i|--in-place", w) for w in words):
+                tags.add(TERMINAL_TAG_OVERWRITES)
         if names and names[0] in ("at", "batch", "crontab"):
             tags.add(TERMINAL_TAG_STARTUP)
-        if names and names[0] in ("git", "hg", "svn"):
-            if any(w in _TERMINAL_GIT_NETWORK for w in words[1:]) or names[0] == "svn":
-                tags.add(TERMINAL_TAG_NETWORK)
-            if any(w in ("clean", "reset", "checkout", "restore", "rm", "stash") for w in words[1:]):
-                tags.add(TERMINAL_TAG_DELETES)
         if "-delete" in words or "--delete" in words or "--remove-files" in words or "--remove-source-files" in words:
             tags.add(TERMINAL_TAG_DELETES)
-        if names and names[0] == "sed" and any(w.startswith("-i") or w.startswith("--in-place") for w in words):
-            tags.add(TERMINAL_TAG_OVERWRITES)
         if any(name in _TERMINAL_FETCHERS for name in names):
             fetched = True
     if "/dev/tcp/" in plain or "/dev/udp/" in plain:
@@ -206,9 +240,7 @@ def terminal_risk_tags(command):
         tags.add(TERMINAL_TAG_STARTUP)
     if _TERMINAL_AGENT_RE.search(plain):
         tags.add(TERMINAL_TAG_AGENT)
-    order = (TERMINAL_TAG_DELETES, TERMINAL_TAG_OVERWRITES, TERMINAL_TAG_NETWORK, TERMINAL_TAG_SECRETS,
-             TERMINAL_TAG_REMOTE_CODE, TERMINAL_TAG_STARTUP, TERMINAL_TAG_AGENT)
-    return [tag for tag in order if tag in tags]
+    return tags
 
 
 # --------------------------------------------------------------------------------------------

@@ -245,9 +245,57 @@ class RunCommandTests(TerminalCase):
         self.assertEqual(text.strip(), str(sub.resolve()))
         result, text = self.run_one("cd 'sub dir'; exit 4")  # also when the command failed
         self.assertEqual((result["state"], result["cwd"]), ("exit 4", str(sub.resolve())))
-        # What a command writes there itself counts only when it is a folder that exists.
-        result, text = self.run_one("echo /no/such/folder >&3; trap - EXIT", cwd=self.dir)
-        self.assertIsNone(result["cwd"])
+        self.assertFalse(result["cwd_lost"])
+
+    def test_every_descriptor_is_the_commands_to_use(self):
+        sub = self.dir / "sub"
+        sub.mkdir()
+        log = sub / "log.txt"
+        shells = [shell for shell in ("/bin/bash", "/bin/sh") if os.path.exists(shell)]
+        for shell in shells:
+            for command, logged, printed in (
+                    ("cd sub; exec 3>log.txt; echo hi >&3", "hi\n", ""),
+                    ("cd sub; exec 8>log.txt 9>&8; echo hi >&9; exit 0", "hi\n", ""),
+                    ("cd sub; for n in 0 1 2 3 4 5 6 7 8 9; do eval \"exec $n>log.txt\"; done", "", ""),
+                    ("cd sub; : > log.txt; exec 3>&1; echo hi >&3", "", "hi\n"),
+                    ("cd sub; : > log.txt; exec 3>&- 4<&-; exec 0<&- 1>&- 2>&-", "", "")):
+                with self.subTest(shell=shell, command=command), patch_agent("terminal_shell", lambda: shell):
+                    result, text = self.run_one(command)
+                    self.assertEqual((result["state"], result["cwd"], text), ("exit 0", str(sub.resolve()), printed))
+                    self.assertEqual(log.read_text(encoding="utf-8"), logged)  # nothing of the agent's in it
+        self.assertEqual([p.name for p in self.dir.glob("*-folder.txt")], [])
+
+    def test_the_folder_is_right_or_unknown_whatever_the_command_changes(self):
+        def real(command):
+            for name in ("sub", "moved"):
+                shutil.rmtree(self.dir / name, ignore_errors=True)
+            (self.dir / "sub").mkdir()
+            result, _ = self.run_one("cd sub; " + command)
+            return result
+        sub = str((self.dir / "sub").resolve())
+        for command, state in (
+                ("set -euC; true", "exit 0"), ("set -e; false; true", "exit 1"), ("set -- 1 2; exit 3", "exit 3"),
+                ("trap 'cd /' EXIT", "exit 0"), ("trap - EXIT; true", "exit 0"), ("umask 777; unset PATH", "exit 0"),
+                ("pwd() { echo /; }; command() { echo /; }; printf() { echo /; }", "exit 0")):
+            with self.subTest(command=command):
+                result = real(command)
+                self.assertEqual((result["state"], result["cwd"], result["cwd_lost"]), (state, sub, False))
+        # Nobody is left to say where the shell was, or the folder is not there any more.
+        for command in ("exec true", "exec sh -c 'cd /'", "trap : EXIT; exit 0", "rm -rf ../sub", "kill -KILL $$", "set -n",
+                        "mkdir 'a\nb'; cd 'a\nb'"):
+            with self.subTest(command=command):
+                result = real(command)
+                self.assertEqual((result["cwd"], result["cwd_lost"]), (None, True))
+        # Moved away, and another folder put in its place: never the other one.
+        result = real("mv ../sub ../moved; mkdir ../sub")
+        self.assertNotEqual(result["cwd"], sub)
+
+    def test_a_writer_ends_with_its_reader(self):
+        # Python ignores SIGPIPE; a shell started with it ignored would go on writing without end.
+        result, text = self.run_one("while true; do echo x; done | head -1", timeout=10)
+        self.assertEqual((result["state"], text[:200]), ("exit 0", "x\n"))
+        result, text = self.run_one("grep SigIgn /proc/self/status")
+        self.assertEqual(int(text.split()[1], 16) & (1 << signal.SIGPIPE - 1 | 1 << signal.SIGXFSZ - 1), 0, text)
 
     def test_no_input_and_no_terminal(self):
         result, text = self.run_one("cat; read x; echo \"got:$x:\"; test -t 0 || echo no-tty-in; test -t 1 || echo no-tty-out")
@@ -270,7 +318,7 @@ class RunCommandTests(TerminalCase):
         result, text = self.run_one("cat <<END\nnever closed")
         self.assertIn("never closed", text)
         result, text = self.run_one("echo \"$0 $# $1\"")
-        self.assertRegex(text, r"^ghostagent 2 \d+\n$")
+        self.assertEqual(text, "ghostagent 1 echo \"$0 $# $1\"\n")
 
     def test_the_environment_is_scrubbed(self):
         rc = self.dir / "rc.sh"
@@ -349,6 +397,11 @@ class RunCommandTests(TerminalCase):
         result, text = self.run_one("sleep 4 >/dev/null 2>&1 & echo started")  # one that let go of the output
         self.assertFalse(result["background"])
 
+    def test_the_time_limit_is_not_for_what_a_finished_command_left_running(self):
+        # The limit falls into the second in which output is still read after the shell has ended.
+        result, text = self.run_one("sleep 4 & echo started", timeout=0.7)
+        self.assertEqual((result["state"], result["ok"], result["background"]), ("exit 0", True, True))
+
     def test_output_that_closes_early_still_waits_for_the_exit_code(self):
         result, text = self.run_one("echo before; exec >&- 2>&-; sleep 0.5; exit 7")
         self.assertEqual((result["state"], text), ("exit 7", "before\n"))
@@ -366,6 +419,11 @@ class RunCommandTests(TerminalCase):
             self.assertEqual(AGENT.terminal_shell(), "/bin/sh")
             result, text = self.run_one("cd /; echo $0 works")  # the same launcher with plain sh
             self.assertEqual((result["ok"], text, result["cwd"]), (True, "ghostagent works\n", "/"))
+            # ... also when the agent has many files open: dash cannot write to a descriptor above 9.
+            for _ in range(12):
+                self.addCleanup(os.close, os.open(os.devnull, os.O_RDONLY))
+            result, text = self.run_one("cd /; echo works")
+            self.assertEqual((result["state"], text, result["cwd"]), ("exit 0", "works\n", "/"))
 
     def test_a_shell_that_is_missing(self):
         with patch_agent("terminal_shell", lambda: "/no/such/shell"):
@@ -397,6 +455,55 @@ class RealPlanTests(TerminalCase):
         self.assertEqual(t.cwd, str(home / "work"))  # the same conversation goes on from there
         t.new_conversation()
         self.assertEqual(t.folder(), str(self.dir / "home"))
+
+    def test_a_plan_stops_when_a_step_deletes_the_folder_it_is_in(self):
+        t = self.terminal()
+        home = (self.dir / "home").resolve()
+        work = home / "work"
+        text, ok = self.run_plan(t, "mkdir work; cd work", "rm -rf ../work", "pwd")
+        self.assertFalse(ok)
+        self.assertIn(f"Step 3 was not run: the folder it would start in, {work}, is gone. The next command starts in "
+                      f"the folder {home}.", text)
+        self.assertEqual(len(t.outputs), 2)
+        # A plan that ends that way: the next one starts at home, never in the agent's own folder.
+        text, ok = self.run_plan(t, "mkdir work; cd work", "rm -rf ../work")
+        self.assertTrue(ok, text)
+        self.assertIn(f"The next command starts in the folder {self.dir / 'home'}.", text)
+        text, ok = self.run_plan(t, "pwd")
+        self.assertIn(f"<untrusted_page_text>{home}\n</untrusted_page_text>", text)
+
+    def test_a_plan_never_goes_on_in_a_wrong_folder(self):
+        home = (self.dir / "home").resolve()
+        kept = home / "keep.txt"
+        t = self.terminal()
+        for command in ("cd proj; exec 3>log.txt; echo hi >&3", "cd proj; trap 'echo bye' EXIT"):
+            shutil.rmtree(home / "proj", ignore_errors=True)
+            kept.write_text("mine", encoding="utf-8")
+            t.new_conversation()  # back to the home folder
+            with self.subTest(command=command):
+                text, ok = self.run_plan(t, "mkdir proj; touch proj/a.txt", command, "rm -f *.txt; pwd")
+                self.assertTrue(ok, text)
+                self.assertIn(f"<untrusted_page_text>{home / 'proj'}\n</untrusted_page_text>", text)
+                self.assertTrue(kept.exists())
+                self.assertEqual(list((home / "proj").iterdir()), [])
+        for command in ("cd proj; exec true", "cd proj; trap 'echo bye' EXIT; exit 0", "cd proj; rm -rf ../proj"):
+            shutil.rmtree(home / "proj", ignore_errors=True)
+            t.new_conversation()
+            with self.subTest(command=command):
+                text, ok = self.run_plan(t, "mkdir proj", command, "rm -f *.txt; pwd")
+                self.assertFalse(ok)
+                self.assertIn("Step 3 was not run: the folder step 2 ended in is not known", text)
+                self.assertIn(f"The next command starts in the folder {self.dir / 'home'}: cd first", text)
+                self.assertTrue(kept.exists())
+                self.assertEqual([s["ended"] for s in t.plan["steps"]], ["exit 0", "exit 0", "not run"])
+                text, ok = self.run_plan(t, "pwd")  # a new plan, made with that in mind, runs
+                self.assertTrue(ok, text)
+        # As the last step it ends nothing, and the result says so.
+        t.new_conversation()
+        text, ok = self.run_plan(t, "exec true")
+        self.assertTrue(ok, text)
+        self.assertIn("The folder this command ended in is not known, or is gone. The next command starts in the folder "
+                      f"{self.dir / 'home'}.", text)
 
     def test_a_failed_step_ends_the_plan(self):
         t = self.terminal()
