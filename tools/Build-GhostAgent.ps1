@@ -397,9 +397,10 @@ function Test-ProxyEnv {
 }
 
 # Downloads $Urls (mirrors, tried in order) to $Part, resuming whatever is already in $Part. curl's
-# own --retry does not cover a dropped connection, and it can throw away the bytes of a failed try,
-# so this loop restarts curl itself up to 30 times with a growing pause; each try resumes (-C -)
-# from the bytes on disk. A connection slower than 100 KB/s for a minute is dropped and resumed.
+# own --retry is not used: it does not cover a dropped connection, and after a stall it throws away
+# everything that try had fetched. This loop restarts curl itself up to 30 times with a growing
+# pause instead; each try resumes (-C -) from the bytes on disk. A connection slower than 100 KB/s
+# for a minute is dropped and resumed.
 function Invoke-ResumableDownload([string[]]$Urls, [string]$Part, [int64]$Size, [string]$Label) {
     $maxTries = 30
     $wait = 5
@@ -413,7 +414,7 @@ function Invoke-ResumableDownload([string[]]$Urls, [string]$Part, [int64]$Size, 
         if ($have -gt 0) { Note "resuming $Label at $(Format-Size $have) (try $try of $maxTries)" }
         elseif ($try -gt 1) { Note "downloading $Label again (try $try of $maxTries)" }
         $curlArgs = @('-q', '-L', '--fail', '--proto', '=https', '--proto-redir', '=https', '-C', '-',
-                      '--retry', '3', '--speed-limit', '102400', '--speed-time', '60', '--connect-timeout', '30',
+                      '--speed-limit', '102400', '--speed-time', '60', '--connect-timeout', '30',
                       '--ssl-revoke-best-effort', '-w', '%{http_code}', '-o', $Part) + $CurlProxyArgs + @($url)
         $out = & $Curl @curlArgs
         $rc = $LASTEXITCODE
@@ -683,7 +684,11 @@ function Install-ModelFile($Pin, [string]$Models, [string[]]$Candidates) {
             continue
         }
         if ([int64](Get-Item -LiteralPath $src).Length -ne $Pin.Size) { Note "$src has a different size; not using it"; continue }
-        if (Copy-ModelFrom $src $dest $Pin $explicit) { return }
+        if (Copy-ModelFrom $src $dest $Pin $explicit) {
+            # What an earlier, interrupted download left on the target drive is no longer needed.
+            if (Test-Path -LiteralPath "$dest.part") { Remove-Item -LiteralPath "$dest.part" -Force }
+            return
+        }
     }
 
     $part = "$dest.part"
@@ -1167,10 +1172,12 @@ function Invoke-Build {
         $needTarget += [int64]$LlamaInstallMB[$name] * 1000000
         foreach ($i in (Get-LlamaItems $name)) { $needCache += Add-CacheNeed $i; $toFetch += @{ Item = $i; Dest = "bin\$name" } }
     }
-    if (-not (Test-Stamp $py $stamps.python)) {
+    $newPython = -not (Test-Stamp $py $stamps.python)
+    if ($newPython) {
         $needTarget += 30e6; $needCache += Add-CacheNeed $pyPin; $toFetch += @{ Item = $pyPin; Dest = 'python' }
     }
-    if (-not (Test-Stamp $site $stamps.packages)) {
+    # The packages live inside the Python folder, so a new Python means installing them again.
+    if ($newPython -or -not (Test-Stamp $site $stamps.packages)) {
         $needTarget += 130e6; $needCache += 50e6; $toFetch += @{ Item = $pipPin; Dest = 'pip (runs from the cache, not installed)' }
     }
     if (-not $SkipChromium -and -not (Test-Stamp $browserDir $stamps.chromium)) {
@@ -1182,13 +1189,18 @@ function Invoke-Build {
             if (Test-Verified $dest $m) { continue }
             if ((Test-Path -LiteralPath $dest) -and [int64](Get-Item -LiteralPath $dest).Length -eq $m.Size) { continue }
             $linkable = $false
+            $copyable = $false
             foreach ($c in $candidates) {
                 $src = Join-Path $c $m.Name
-                if ((Test-Path -LiteralPath $src) -and [int64](Get-Item -LiteralPath $src).Length -eq $m.Size -and (Test-SameVolume $src $Ghost)) { $linkable = $true }
+                if ((Test-Path -LiteralPath $src) -and [int64](Get-Item -LiteralPath $src).Length -eq $m.Size) {
+                    $copyable = $true
+                    if (Test-SameVolume $src $Ghost) { $linkable = $true }
+                }
             }
             if ($linkable) { continue }
+            # A download continues in its .part file; a copy is written next to it.
             $have = [int64]0
-            if (Test-Path -LiteralPath "$dest.part") { $have = [int64](Get-Item -LiteralPath "$dest.part").Length }
+            if (-not $copyable -and (Test-Path -LiteralPath "$dest.part")) { $have = [int64](Get-Item -LiteralPath "$dest.part").Length }
             $needTarget += $m.Size - $have
             $toFetch += @{ Item = $m; Dest = (Get-ModelDestNote $models) }
         }

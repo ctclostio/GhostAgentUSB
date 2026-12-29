@@ -17,7 +17,7 @@ This is version 0.2.0. Its defaults were chosen with the benchmark in `tools/ben
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit. On ARM PCs the build fetches ARM64 parts, but those are untested.
+- Windows 10 or 11, 64-bit. On ARM PCs the build fetches ARM64 parts, but those are untested. Linux works too, on a 64-bit x86 PC: see [On Linux](#on-linux).
 - RAM: the model needs about **22 GB free** (fast), 19 GB (accurate) or 40 GB (fast-q8). A PC with 32 GB can run fast or accurate when little else is open; 64 GB is recommended, and fast-q8 needs it. The agent warns before loading, and asks first on a PC with clearly too little.
 - GPU: an NVIDIA card with 8 GB or more works best. The CUDA 13 build needs driver 580 or newer and a GTX 16 / RTX 20-series card or newer (compute capability 7.5); other NVIDIA cards and drivers use the CUDA 12 build (driver 550 or newer). AMD and Intel Arc cards use Vulkan. Integrated graphics are not used. CPU-only works, but each step takes several times longer.
 - The Microsoft Visual C++ Redistributable (x64; ARM64 for a stick built with ARM64 parts), which llama.cpp needs and which cannot be carried on the stick. Most PCs have it; the build and the agent say so if one does not.
@@ -59,6 +59,22 @@ Build options go after the file name in a Command Prompt, for example `"Build Gh
 | `-Proxy http://host:port` | Download through this proxy. Without it the build uses `HTTPS_PROXY` / `HTTP_PROXY` or the Windows proxy setting. |
 | `-Arch x64` or `arm64` | Override the detected architecture (mostly useful with `-DryRun`). |
 | `-DryRun` | List what would be downloaded (address, size, SHA-256, destination) and change nothing. |
+
+### On Linux
+
+The same folder runs on Linux with the scripts next to the `.cmd` files, from a terminal:
+
+| Script | Windows counterpart |
+|---|---|
+| `./build-ghostagent.sh` | `Build GhostAgent.cmd` |
+| `./start-ghostagent.sh` | `Start GhostAgent.cmd` |
+| `./update-ghostagent.sh` | `Update GhostAgent.cmd` |
+| `./run-benchmark.sh` | `Run benchmark.cmd` |
+
+- The build options are the ones above, written `--profile accurate`, `--llama-tag b11669`, `--dry-run` and so on. `--llama-tag` also takes `b12977`, the default on Linux.
+- The build needs `curl`, `tar` and `sha256sum`, and a system with glibc 2.34 or newer (2.38 for the CUDA builds). The drive must not be mounted with `noexec`.
+- The Linux programs go to `GhostAgent/linux`, next to the Windows ones, so one stick can hold both; the model and the settings are shared.
+- What Windows keeps in `%LOCALAPPDATA%\GhostAgent` is in `~/.local/share/GhostAgent`.
 
 ### What the build pins and checks
 
@@ -327,13 +343,16 @@ GhostAgent\python\python.exe -I tests\run_tests.py
 Build GhostAgent.cmd       downloads everything that is not in git (safe to run again)
 Start GhostAgent.cmd       the launcher (works from any drive letter)
 Update GhostAgent.cmd      gets the newest version, then runs the build
+Run benchmark.cmd          runs the local benchmark tasks and prints the score
+*.sh                       the same four for Linux
 README.txt                 the user guide that lives on the stick
 DECISIONS.md               why each server flag and default is what it is
 VERSION                    this release's version number
 tools/
   Build-GhostAgent.ps1     the build and update script
+  build_ghostagent.py      the same for Linux (its downloads are pinned in pins-linux.conf)
   profiles.json            model profiles: files, Hugging Face revisions, sizes, SHA-256
-  requirements.lock        Playwright and greenlet wheels, pinned by SHA-256
+  requirements.lock        Playwright and greenlet wheels, pinned by SHA-256 (requirements-linux.lock on Linux)
   server-flags.json        every llama-server flag the agent uses (checked by the build)
   bench/                   benchmark site, stand-in model server, scorer, replay tool
 tests/                     unit and headless browser tests (no GPU or model needed)
@@ -345,6 +364,7 @@ GhostAgent/
   models/                  SOURCE.txt and SHA256SUMS.txt in git; the .gguf files are downloaded
   licenses/                licenses of the downloaded parts
   bin/ python/ browsers/   downloaded by the build (not in git)
+  linux/                   the same three for Linux (not in git)
   logs/ browser-profile*/  created while the agent runs (not in git)
 ```
 

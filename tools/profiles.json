@@ -29,7 +29,7 @@
     },
     "fast-q8": {
       "label": "Holo4-35B-A3B Q8_0 (community quant by bartowski)",
-      "description": "Same model at 8-bit precision. Explicit trade-off: closer to the original weights, but each step is slower and it needs about 44-48 GB of RAM.",
+      "description": "Same model at 8-bit precision. Explicit trade-off: closer to the original weights, but each step is slower and it needs about 40 GB of free RAM.",
       "arch": "moe",
       "ctx_size": 65536,
       "alias": "holo4-35b-a3b-q8",

@@ -102,7 +102,7 @@ def bind_children_to_this_process():
         return
     limits = EXTENDED_LIMIT()
     # KILL_ON_JOB_CLOSE, plus BREAKAWAY_OK so the user's Chrome can be started outside the job
-    # (see start_chrome): it must stay open when the agent exits.
+    # (see UserBrowser.start): it must stay open when the agent exits.
     limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x800
     k32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
     if k32.AssignProcessToJobObject(job, k32.GetCurrentProcess()):

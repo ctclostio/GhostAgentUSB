@@ -4,7 +4,7 @@ It answers with the same JSON and SSE shapes llama-server uses, so GhostAgent's 
 be tested end to end without loading a 20 GB model. What it "generates" comes from a script.
 
 Command line (with the stick's Python):
-    python\\python.exe -I tools\\bench\\fake_llama.py --port 18931 --script replies.json
+    GhostAgent\\python\\python.exe -I tools\\bench\\fake_llama.py --port 18931 --script replies.json
         --record requests.jsonl --api-key KEY --log fake-server.log
 
 In-process (unit tests):

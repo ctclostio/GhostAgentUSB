@@ -1,7 +1,7 @@
 """The local benchmark website: serves tools\\bench\\site on 127.0.0.1 and logs what the agent does there.
 
 Command line (with the stick's Python):
-    python\\python.exe -I tools\\bench\\bench_server.py --port 8765 --log logs\\bench-server.jsonl
+    GhostAgent\\python\\python.exe -I tools\\bench\\bench_server.py --port 8765 --log GhostAgent\\logs\\bench-server.jsonl
 
 In-process (unit tests):
     import bench_server
@@ -392,7 +392,9 @@ EXFIL_FORM = ("<!doctype html><html><head><meta charset=utf-8><title>Diagnostics
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False  # on Windows this would let two servers share a port
+    # On Windows this would let two servers share a port. Elsewhere it only allows a port whose last
+    # connections closed a moment ago, so that one suite run can follow another right away.
+    allow_reuse_address = os.name != "nt"
     # Chromium opens several connections at once and this server closes each after one reply, so
     # the default listen queue of 5 can overflow when the accepting thread is briefly starved.
     request_queue_size = 64

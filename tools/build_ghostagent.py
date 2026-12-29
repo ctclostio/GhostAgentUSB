@@ -413,9 +413,10 @@ def _unlink(path):
 
 def resumable_download(urls, part, size, label):
     """Downloads urls (mirrors, tried in order) to part, resuming whatever is already in part. curl's
-    own --retry does not cover a dropped connection, and it can throw away the bytes of a failed try,
-    so this loop restarts curl itself up to 30 times with a growing pause; each try resumes (-C -)
-    from the bytes on disk. A connection slower than 100 KB/s for a minute is dropped and resumed."""
+    own --retry is not used: it does not cover a dropped connection, and after a stall it throws away
+    everything that try had fetched. This loop restarts curl itself up to 30 times with a growing
+    pause instead; each try resumes (-C -) from the bytes on disk. A connection slower than 100 KB/s
+    for a minute is dropped and resumed."""
     max_tries = 30
     wait = RETRY_WAIT
     mirror = 0
@@ -432,7 +433,7 @@ def resumable_download(urls, part, size, label):
         elif attempt > 1:
             note(f"downloading {label} again (try {attempt} of {max_tries})")
         args = [CURL, "-q", "-L", "--fail", "--proto", DOWNLOAD_PROTOCOLS, "--proto-redir", DOWNLOAD_PROTOCOLS, "-C", "-",
-                "--retry", "3", "--speed-limit", "102400", "--speed-time", "60", "--connect-timeout", "30",
+                "--speed-limit", "102400", "--speed-time", "60", "--connect-timeout", "30",
                 "-w", "%{http_code}", "-o", str(part)] + CURL_PROXY_ARGS + [url]
         if not sys.stderr.isatty():
             args[2:2] = ["-sS"]  # no progress meter into a log file or a pipe; errors still show
@@ -792,11 +793,13 @@ def copy_model_from(src, dest, pin, explicit):
     how = "copied"
     if same_volume(src, dest.parent):
         try:
-            if explicit and OPTIONS.move_model:
+            # A symbolic link in that folder is followed: linking or moving it would put the link itself
+            # on the stick. The file it names is only linked, never moved from where it lives.
+            if explicit and OPTIONS.move_model and not src.is_symlink():
                 os.rename(src, dest)
                 how = "moved"
             else:
-                os.link(src, dest)
+                os.link(os.path.realpath(src), dest)
                 how = "linked"
         except OSError as e:
             note(f"could not link {name} ({e.strerror or e}); copying it instead")
@@ -902,6 +905,8 @@ def install_model_file(pin, models, candidates):
             note(f"{src} has a different size; not using it")
             continue
         if copy_model_from(src, dest, pin, explicit):
+            # What an earlier, interrupted download left on the target drive is no longer needed.
+            _unlink(str(dest) + ".part")
             return
 
     part = Path(str(dest) + ".part")
@@ -1559,11 +1564,13 @@ def invoke_build():
         for i in items:
             need_cache += cache_need(i)
             to_fetch.append((i, f"linux/bin/{name}"))
-    if not test_stamp(py, stamps["python"]):
+    new_python = not test_stamp(py, stamps["python"])
+    if new_python:
         need_target += 80e6
         need_cache += cache_need(py_pin)
         to_fetch.append((py_pin, "linux/python"))
-    if not test_stamp(site, stamps["packages"]):
+    # The packages live inside the Python folder, so a new Python means installing them again.
+    if new_python or not test_stamp(site, stamps["packages"]):
         need_target += 180e6
         need_cache += 50e6
         to_fetch.append((pip_pin, "pip (runs from the cache, not installed)"))
@@ -1578,11 +1585,12 @@ def invoke_build():
                 continue
             if dest.is_file() and dest.stat().st_size == m["size"]:
                 continue
-            linkable = any((c / m["name"]).is_file() and (c / m["name"]).stat().st_size == m["size"]
-                           and same_volume(c / m["name"], GHOST) for c in candidates)
-            if linkable:
+            sources = [c / m["name"] for c in candidates
+                       if (c / m["name"]).is_file() and (c / m["name"]).stat().st_size == m["size"]]
+            if any(same_volume(s, GHOST) for s in sources):
                 continue
-            need_target += m["size"] - _size(str(dest) + ".part")
+            # A download continues in its .part file; a copy is written next to it.
+            need_target += m["size"] - (0 if sources else _size(str(dest) + ".part"))
             to_fetch.append((m, model_dest_note(models)))
 
     target = volume_info(GHOST)
